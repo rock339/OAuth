@@ -51,6 +51,13 @@ const (
 	EventAPITokenRevoke = "api_token.revoked"
 	EventKeyRotated     = "key.rotated"
 	EventKeyRetired     = "key.retired"
+
+	EventMFAChallenge = "auth.mfa.challenge"
+	EventMFAVerified  = "auth.mfa.verified"
+	EventMFAFailed    = "auth.mfa.failure"
+	EventMFAEnabled   = "mfa.enabled"
+	EventMFADisabled  = "mfa.disabled"
+	EventMFAReset     = "mfa.reset"
 )
 
 // Audit outcomes.

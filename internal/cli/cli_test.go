@@ -198,3 +198,146 @@ func TestDispatch(t *testing.T) {
 		t.Fatal("disable without email must fail")
 	}
 }
+
+func TestResetMFACommand(t *testing.T) {
+	t.Parallel()
+	runner, st, out := newRunner(t)
+	ctx := context.Background()
+	user, err := st.CreateUser(ctx, store.User{Email: "mfa-cli@example.com", PasswordHash: "x"}, cliNow)
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := st.UpsertMFASecret(ctx, user.ID, "JBSWY3DPEHPK3PXP", cliNow); err != nil {
+		t.Fatalf("UpsertMFASecret: %v", err)
+	}
+	if err := st.EnableMFA(ctx, user.ID, cliNow); err != nil {
+		t.Fatalf("EnableMFA: %v", err)
+	}
+	if err := runner.Run(ctx, []string{"user", "reset-mfa", "mfa-cli@example.com"}); err != nil {
+		t.Fatalf("reset-mfa: %v", err)
+	}
+	if !strings.Contains(out.String(), "已重置") {
+		t.Fatalf("output = %s", out.String())
+	}
+	if _, err := st.MFASecretByUser(ctx, user.ID); err == nil {
+		t.Fatal("MFA should be removed")
+	}
+	if n, err := st.CountAudit(ctx, store.EventMFAReset); err != nil || n != 1 {
+		t.Fatalf("audit = %d err=%v", n, err)
+	}
+}
+
+func TestClientCommands(t *testing.T) {
+	t.Parallel()
+	runner, st, out := newRunner(t)
+	ctx := context.Background()
+
+	if err := runner.Run(ctx, []string{"client", "create",
+		"-name", "demo", "-type", "confidential",
+		"-redirect", "https://demo.example/cb",
+		"-logout", "https://demo.example/",
+		"-scopes", "openid,email"}); err != nil {
+		t.Fatalf("client create: %v", err)
+	}
+	output := out.String()
+	if !strings.Contains(output, "client_id: rp_") || !strings.Contains(output, "client_secret: ") {
+		t.Fatalf("create output = %s", output)
+	}
+	clients, err := st.ListClients(ctx)
+	if err != nil || len(clients) != 1 {
+		t.Fatalf("clients = %d err=%v", len(clients), err)
+	}
+	client := clients[0]
+	before := append([]byte{}, client.SecretHash...)
+
+	out.Reset()
+	if err := runner.Run(ctx, []string{"client", "list"}); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if !strings.Contains(out.String(), client.ClientID) || !strings.Contains(out.String(), "enabled") {
+		t.Fatalf("list output = %s", out.String())
+	}
+
+	out.Reset()
+	if err := runner.Run(ctx, []string{"client", "rotate-secret", client.ClientID}); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if !strings.Contains(out.String(), "client_secret: ") {
+		t.Fatalf("rotate output = %s", out.String())
+	}
+	rotated, err := st.ClientByID(ctx, client.ClientID)
+	if err != nil || string(rotated.SecretHash) == string(before) {
+		t.Fatalf("secret not rotated: %v", err)
+	}
+
+	if err := runner.Run(ctx, []string{"client", "disable", client.ClientID}); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	disabled, err := st.ClientByID(ctx, client.ClientID)
+	if err != nil || disabled.Enabled() {
+		t.Fatalf("client still enabled: %v", err)
+	}
+	if err := runner.Run(ctx, []string{"client", "enable", client.ClientID}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	if err := runner.Run(ctx, []string{"client", "rotate-secret", "rp_missing"}); err == nil {
+		t.Fatal("unknown client must fail")
+	}
+}
+
+func TestBackupAndVerifyCommands(t *testing.T) {
+	t.Parallel()
+	runner, st, out := newRunner(t)
+	ctx := context.Background()
+	if _, err := st.CreateUser(ctx, store.User{Email: "backup@example.com", PasswordHash: "x"}, cliNow); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "snapshot.db")
+	if err := runner.Run(ctx, []string{"backup", dest}); err != nil {
+		t.Fatalf("backup: %v", err)
+	}
+	if !strings.Contains(out.String(), "备份完成") {
+		t.Fatalf("output = %s", out.String())
+	}
+	restored, err := store.Open(ctx, dest)
+	if err != nil {
+		t.Fatalf("open backup: %v", err)
+	}
+	defer func() { _ = restored.Close() }()
+	users, err := restored.CountUsers(ctx)
+	if err != nil || users != 1 {
+		t.Fatalf("backup users = %d err=%v", users, err)
+	}
+
+	out.Reset()
+	if err := runner.Run(ctx, []string{"verify"}); err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if !strings.Contains(out.String(), "OK users=1") {
+		t.Fatalf("verify output = %s", out.String())
+	}
+}
+
+func TestAuditPurgeCommand(t *testing.T) {
+	t.Parallel()
+	runner, st, out := newRunner(t)
+	ctx := context.Background()
+	old := store.AuditEvent{At: cliNow.Add(-48 * time.Hour), Event: store.EventLoginFailure, Outcome: store.OutcomeFailure}
+	fresh := store.AuditEvent{At: cliNow, Event: store.EventLoginSuccess, Outcome: store.OutcomeSuccess}
+	if err := st.AppendAudit(ctx, old); err != nil {
+		t.Fatalf("append old: %v", err)
+	}
+	if err := st.AppendAudit(ctx, fresh); err != nil {
+		t.Fatalf("append fresh: %v", err)
+	}
+	if err := runner.Run(ctx, []string{"audit", "purge", "-days", "1"}); err != nil {
+		t.Fatalf("purge: %v", err)
+	}
+	if !strings.Contains(out.String(), "已删除 1 条") {
+		t.Fatalf("output = %s", out.String())
+	}
+	rows, total, err := st.ListAudit(ctx, store.AuditFilter{})
+	if err != nil || total != 1 || rows[0].Event != store.EventLoginSuccess {
+		t.Fatalf("remaining audit = %d %v", total, err)
+	}
+}

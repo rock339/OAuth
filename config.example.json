@@ -29,5 +29,8 @@
   "webauthn_rpid": "",
   "webauthn_rp_name": "authsvc 统一登录",
   "webauthn_origins": [],
-  "admin_emails": []
+  "admin_emails": [],
+  "mfa_issuer": "authsvc",
+  "metrics_enabled": true,
+  "audit_retention": "2160h"
 }

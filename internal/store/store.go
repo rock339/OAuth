@@ -25,7 +25,7 @@ var ErrConflict = errors.New("store: conflict")
 var ErrAlreadyUsed = errors.New("store: already used")
 
 // schemaVersion is bumped whenever the schema changes.
-const schemaVersion = 3
+const schemaVersion = 4
 
 const schema = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -224,6 +224,28 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS mfa_totp (
+    user_id    TEXT    PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret     TEXT    NOT NULL,
+    enabled_at INTEGER NOT NULL DEFAULT 0,
+    last_step  INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mfa_recovery_codes (
+    user_id   TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash BLOB    NOT NULL,
+    used_at   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (user_id, code_hash)
+);
+
+CREATE TABLE IF NOT EXISTS mfa_challenges (
+    id         TEXT    PRIMARY KEY,
+    user_id    TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
 `
 
 // Store is a handle to the SQLite database. A single connection is used on

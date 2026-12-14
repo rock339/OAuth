@@ -269,6 +269,7 @@ func (s *Server) handlePasskeyRegisterFinish(w http.ResponseWriter, r *http.Requ
 		writeAPIError(w, http.StatusInternalServerError, CodeInternal, msgInternal)
 		return
 	}
+	s.metrics.Inc("auth_passkey_total", "result", "registered")
 	s.audit(r, store.AuditEvent{Event: store.EventPasskeyRegistered, Outcome: store.OutcomeSuccess,
 		UserID: state.User.ID, Email: state.User.Email, Detail: "backup_eligible=" + boolString(record.BackupEligible)})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -401,6 +402,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 	}
 	if err != nil || user == nil || credential == nil {
 		s.log.Warn("passkey login failed", "error", err)
+		s.metrics.Inc("auth_passkey_total", "result", "failure")
 		s.audit(r, store.AuditEvent{Event: store.EventPasskeyLoginFail, Outcome: store.OutcomeFailure,
 			Detail: "assertion rejected"})
 		writeAPIError(w, http.StatusUnauthorized, CodeInvalidCredentials, "通行密钥验证失败，请重试或改用密码。")
@@ -437,6 +439,7 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		writeAPIError(w, http.StatusInternalServerError, CodeInternal, msgInternal)
 		return
 	}
+	s.metrics.Inc("auth_passkey_total", "result", "success")
 	s.audit(r, store.AuditEvent{Event: store.EventPasskeyLoginOK, Outcome: store.OutcomeSuccess,
 		UserID: user.ID, Email: user.Email})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "redirect": "/account"})

@@ -1,0 +1,20 @@
+{{define "content"}}
+<h1 class="ds-title">两步验证</h1>
+<p class="ds-subtitle">账号 {{.Email}} 已启用两步验证。输入认证器应用中的 6 位验证码，或使用一枚恢复码。</p>
+
+<form method="post" action="/login/mfa" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  {{if .ReturnTo}}<input type="hidden" name="return_to" value="{{.ReturnTo}}">{{end}}
+  <div class="ds-field">
+    <label class="ds-label" for="code">验证码</label>
+    <input class="ds-input" id="code" name="code" type="text" inputmode="numeric"
+           autocomplete="one-time-code" spellcheck="false" maxlength="9" required autofocus>
+    <p class="ds-hint">恢复码格式为 XXXX-XXXX，每枚只能使用一次。</p>
+  </div>
+  <button class="ds-button" type="submit">验证并登录</button>
+</form>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/login">返回登录</a></li>
+</ul>
+{{end}}

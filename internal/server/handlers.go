@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +66,8 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	ipKey := "ip:" + s.clientIP(r)
 	if ok, wait := s.loginIP.Allow(ipKey); !ok {
+		s.metrics.Inc("rate_limit_total", "scope", "login_ip")
+		s.metrics.Inc("auth_login_total", "result", "throttled")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginThrottled, Outcome: store.OutcomeDenied,
 			Email: email, Detail: "per-ip limit"})
 		s.tooManyRequests(w, r, wait, msgLoginThrottled)
@@ -73,6 +76,8 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	accountKey := "acct:" + store.NormalizeEmail(email)
 	if email != "" {
 		if ok, wait := s.loginEmail.Allow(accountKey); !ok {
+			s.metrics.Inc("rate_limit_total", "scope", "login_account")
+			s.metrics.Inc("auth_login_total", "result", "throttled")
 			s.audit(r, store.AuditEvent{Event: store.EventLoginThrottled, Outcome: store.OutcomeDenied,
 				Email: email, Detail: "per-account limit"})
 			s.tooManyRequests(w, r, wait, msgLoginThrottled)
@@ -93,6 +98,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		if _, _, dummyErr := auth.Verify(password, s.dummyHash, s.argon); dummyErr != nil {
 			s.log.Error("dummy verify", "error", dummyErr)
 		}
+		s.metrics.Inc("auth_login_total", "result", "invalid")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginFailure, Outcome: store.OutcomeFailure,
 			Email: email, Detail: "unknown account"})
 		s.renderLogin(w, r, http.StatusUnauthorized, msgLoginGeneric, email, returnTo)
@@ -105,6 +111,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	now := s.now()
 	if user.Locked(now) {
+		s.metrics.Inc("auth_login_total", "result", "locked")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginBlocked, Outcome: store.OutcomeDenied,
 			UserID: user.ID, Email: user.Email, Detail: "account locked"})
 		s.renderLogin(w, r, http.StatusUnauthorized, msgLoginGeneric, email, returnTo)
@@ -128,14 +135,45 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		if failErr != nil {
 			s.log.Error("record login failure", "error", failErr)
 		}
+		s.metrics.Inc("auth_login_total", "result", "invalid")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginFailure, Outcome: store.OutcomeFailure,
 			UserID: user.ID, Email: user.Email, Detail: "wrong password (#" + strconv.Itoa(count) + ")"})
 		s.renderLogin(w, r, http.StatusUnauthorized, msgLoginGeneric, email, returnTo)
 		return
 	}
 
-	// Successful login. Rotate away any pre-login session, upgrade the hash if
-	// Argon2id parameters increased, and clear counters/limiters.
+	// Password is correct: upgrade the hash if the cost increased, then either
+	// ask for the second factor or finish the login.
+	if needsRehash {
+		if hash, hashErr := auth.Hash(password, s.argon); hashErr == nil {
+			if updErr := s.st.UpdatePasswordHash(r.Context(), user.ID, hash, now); updErr != nil {
+				s.log.Warn("rehash password", "error", updErr)
+			}
+		}
+	}
+	if mfa, mfaErr := s.st.MFASecretByUser(r.Context(), user.ID); mfaErr == nil && mfa.Enabled() {
+		if err := s.startMFAChallenge(w, r, user); err != nil {
+			s.log.Error("start mfa challenge", "error", err)
+			s.renderLogin(w, r, http.StatusInternalServerError, msgInternal, email, returnTo)
+			return
+		}
+		s.metrics.Inc("auth_login_total", "result", "mfa_required")
+		s.audit(r, store.AuditEvent{Event: store.EventMFAChallenge, Outcome: store.OutcomeSuccess,
+			UserID: user.ID, Email: user.Email})
+		target := "/login/mfa"
+		if returnTo != "" {
+			target += "?return_to=" + url.QueryEscape(returnTo)
+		}
+		http.Redirect(w, r, target, http.StatusSeeOther)
+		return
+	}
+	s.completeLogin(w, r, user, returnTo)
+}
+
+// completeLogin rotates the session and writes the success audit row. It is
+// shared by password login, MFA completion and passkey login.
+func (s *Server) completeLogin(w http.ResponseWriter, r *http.Request, user store.User, returnTo string) {
+	now := s.now()
 	if prev, hasPrev := s.currentSession(r); hasPrev {
 		if revokeErr := s.st.RevokeSession(r.Context(), prev.Session.ID, now); revokeErr != nil {
 			s.log.Warn("revoke previous session", "error", revokeErr)
@@ -144,21 +182,15 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	if err := s.st.RecordLoginSuccess(r.Context(), user.ID, now); err != nil {
 		s.log.Error("record login success", "error", err)
 	}
-	if needsRehash {
-		if hash, hashErr := auth.Hash(password, s.argon); hashErr == nil {
-			if updErr := s.st.UpdatePasswordHash(r.Context(), user.ID, hash, now); updErr != nil {
-				s.log.Warn("rehash password", "error", updErr)
-			}
-		}
-	}
 	if err := s.establishSession(w, r, user); err != nil {
 		s.log.Error("establish session", "error", err)
-		s.renderLogin(w, r, http.StatusInternalServerError, msgInternal, email, returnTo)
+		s.renderError(w, r, http.StatusInternalServerError, msgInternal)
 		return
 	}
-	s.loginEmail.Reset(accountKey)
+	s.loginEmail.Reset("acct:" + store.NormalizeEmail(user.Email))
 	s.audit(r, store.AuditEvent{Event: store.EventLoginSuccess, Outcome: store.OutcomeSuccess,
 		UserID: user.ID, Email: user.Email})
+	s.metrics.Inc("auth_login_total", "result", "success")
 	s.redirectAfterLogin(w, r, returnTo)
 }
 
@@ -198,6 +230,7 @@ func (s *Server) handleRegisterSubmit(w http.ResponseWriter, r *http.Request) {
 	confirm := r.PostFormValue("password_confirm")
 
 	if ok, wait := s.registerIP.Allow("ip:" + s.clientIP(r)); !ok {
+		s.metrics.Inc("rate_limit_total", "scope", "register")
 		s.tooManyRequests(w, r, wait, "注册过于频繁，请稍后再试。")
 		return
 	}

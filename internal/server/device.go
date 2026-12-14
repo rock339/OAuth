@@ -330,6 +330,7 @@ func (s *Server) grantDeviceCode(w http.ResponseWriter, r *http.Request, client 
 			}
 			resp.RefreshToken = refreshRaw
 		}
+		s.metrics.Inc("oidc_token_total", "grant", "device_code", "result", "success")
 		s.audit(r, store.AuditEvent{Event: store.EventDeviceToken, Outcome: store.OutcomeSuccess,
 			UserID: user.ID, Email: user.Email, Detail: client.ClientID})
 		writeTokenResponse(w, resp)

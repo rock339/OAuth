@@ -51,6 +51,8 @@
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/healthz` | 健康检查（DB 可用性） |
+| GET | `/readyz` | 就绪检查（DB + 签名密钥） |
+| GET | `/metrics` | Prometheus 文本指标（可用 `AUTHSVC_METRICS=false` 关闭） |
 | GET | `/.well-known/openid-configuration` | OIDC 发现文档 |
 | GET | `/jwks.json` | 签名公钥（RS256） |
 | GET | `/authorize` | 授权码 + PKCE 起点，含 consent |
@@ -64,6 +66,9 @@
 | GET | `/verify-email` | 邮箱验证 |
 | GET | `/account` | 账号首页 |
 | GET/POST | `/account/password` | 修改密码 |
+| GET | `/account/mfa` | 两步验证设置 |
+| POST | `/account/mfa/begin`、`/confirm`、`/disable` | 开始绑定/确认/关闭 TOTP |
+| GET/POST | `/login/mfa` | 登录第二步验证 |
 | GET | `/account/sessions` | 会话列表 |
 | POST | `/account/sessions/revoke`、`/account/sessions/revoke-others` | 吊销会话 |
 | POST | `/account/deactivate` | 自助停用 |
@@ -282,3 +287,19 @@ authsvcd -config /etc/authsvc.json key retire <kid>
 3. 等待至少「access token 最长寿命 + 时钟偏移」（默认 1 小时）后，旧令牌自然过期。
 4. `authsvcd key retire <old_kid>`：从 JWKS 移除旧公钥。此后再用旧密钥签发的 token 将无法验签。
 5. 密钥材料加密依赖 `AUTHSVC_KEY_KEK`；轮换 KEK 前需先解密重包（P2 未提供自动命令，见设计文档风险 R6）。
+
+
+## 13. 两步验证（TOTP，P3）
+
+- 账号页 `/account/mfa`：开始绑定 → 显示 base32 密钥与 `otpauth://` URI → 输入 6 位验证码确认 → 一次性显示 10 枚恢复码。
+- 启用后，密码登录会跳转 `/login/mfa`；输入 TOTP 或一枚恢复码完成登录。挑战 5 分钟有效，失败受 IP/账号限流。
+- 同一时间步的验证码不能重放（服务端严格递增计数器）。
+- 关闭需要当前密码；管理员/CLI 可用 `user reset-mfa <email>` 强制清除。
+- Passkey 登录视为已具备双因子，不再要求 TOTP。
+
+## 14. 可观测性与运维
+
+- `/readyz`：DB 可用且存在签名密钥时返回 200，否则 503。
+- `/metrics`：`auth_login_total{result}`、`auth_mfa_total{result}`、`auth_passkey_total{result}`、`rate_limit_total{scope}`、`oidc_token_total{grant,result}`、`http_5xx_total{path}`。
+- 单实例 SLA、告警阈值、备份/恢复演练、密钥轮换与隐私说明见 `docs/operations.md`。
+- 客户端接入（BFF/移动端/设备流/资源服务器校验）见 `docs/integration.md`。

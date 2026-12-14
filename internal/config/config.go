@@ -51,6 +51,10 @@ type Config struct {
 	WebAuthnOrigins []string
 	AdminEmails     []string
 
+	MFAIssuer      string
+	MetricsEnabled bool
+	AuditRetention time.Duration
+
 	Argon2 auth.Params
 
 	LoginIPCapacity      int
@@ -87,6 +91,9 @@ type fileConfig struct {
 	WebAuthnRPName       *string  `json:"webauthn_rp_name"`
 	WebAuthnOrigins      []string `json:"webauthn_origins"`
 	AdminEmails          []string `json:"admin_emails"`
+	MFAIssuer            *string  `json:"mfa_issuer"`
+	MetricsEnabled       *bool    `json:"metrics_enabled"`
+	AuditRetention       *string  `json:"audit_retention"`
 	Argon2MemoryKiB      *uint32  `json:"argon2_memory_kib"`
 	Argon2Iterations     *uint32  `json:"argon2_iterations"`
 	Argon2Parallelism    *uint8   `json:"argon2_parallelism"`
@@ -117,6 +124,9 @@ func Defaults() Config {
 		DeviceCodeTTL:        10 * time.Minute,
 		DevicePollInterval:   5 * time.Second,
 		WebAuthnRPName:       "authsvc 统一登录",
+		MFAIssuer:            "authsvc",
+		MetricsEnabled:       true,
+		AuditRetention:       90 * 24 * time.Hour,
 		Argon2:               auth.DefaultParams,
 		LoginIPCapacity:      20,
 		LoginAccountCapacity: 10,
@@ -224,6 +234,15 @@ func applyFile(cfg *Config, path string) error {
 	if f.AdminEmails != nil {
 		cfg.AdminEmails = f.AdminEmails
 	}
+	if f.MFAIssuer != nil {
+		cfg.MFAIssuer = *f.MFAIssuer
+	}
+	if f.MetricsEnabled != nil {
+		cfg.MetricsEnabled = *f.MetricsEnabled
+	}
+	if err := setDuration(f.AuditRetention, &cfg.AuditRetention, "audit_retention"); err != nil {
+		return err
+	}
 	if err := setDuration(f.RateLimitWindow, &cfg.RateLimitWindow, "rate_limit_window"); err != nil {
 		return err
 	}
@@ -324,6 +343,7 @@ func applyEnv(cfg *Config) error {
 		{"AUTHSVC_VERIFY_TOKEN_TTL", &cfg.VerifyTokenTTL},
 		{"AUTHSVC_DEVICE_CODE_TTL", &cfg.DeviceCodeTTL},
 		{"AUTHSVC_DEVICE_POLL_INTERVAL", &cfg.DevicePollInterval},
+		{"AUTHSVC_AUDIT_RETENTION", &cfg.AuditRetention},
 		{"AUTHSVC_SESSION_IDLE", &cfg.SessionIdleTTL},
 		{"AUTHSVC_SESSION_ABSOLUTE", &cfg.SessionAbsoluteTTL},
 		{"AUTHSVC_RATE_LIMIT_WINDOW", &cfg.RateLimitWindow},
@@ -427,6 +447,9 @@ func (c Config) Validate() error {
 		if item.ttl <= 0 {
 			return fmt.Errorf("config: %s TTL must be positive", item.name)
 		}
+	}
+	if c.AuditRetention < 0 {
+		return errors.New("config: audit retention must not be negative")
 	}
 	if c.DevicePollInterval < time.Second {
 		return errors.New("config: device poll interval must be at least 1s")

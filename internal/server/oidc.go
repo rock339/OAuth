@@ -296,6 +296,7 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 	client, ok := s.authenticateClient(r)
 	if !ok {
+		s.metrics.Inc("oidc_token_total", "grant", "unknown", "result", "invalid_client")
 		oauthErrorJSON(w, http.StatusUnauthorized, "invalid_client", "客户端认证失败")
 		return
 	}
@@ -307,7 +308,8 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 	case deviceGrantType:
 		s.grantDeviceCode(w, r, client)
 	default:
-		oauthErrorJSON(w, http.StatusBadRequest, "unsupported_grant_type", "仅支持 authorization_code 与 refresh_token")
+		s.metrics.Inc("oidc_token_total", "grant", "unsupported", "result", "error")
+		oauthErrorJSON(w, http.StatusBadRequest, "unsupported_grant_type", "仅支持 authorization_code、refresh_token 与设备码授权")
 	}
 }
 
@@ -434,6 +436,7 @@ func (s *Server) grantAuthorizationCode(w http.ResponseWriter, r *http.Request, 
 		}
 		resp.RefreshToken = refreshRaw
 	}
+	s.metrics.Inc("oidc_token_total", "grant", "authorization_code", "result", "success")
 	s.audit(r, store.AuditEvent{Event: store.EventTokenIssued, Outcome: store.OutcomeSuccess,
 		UserID: user.ID, Email: user.Email, Detail: client.ClientID})
 	writeTokenResponse(w, resp)
@@ -518,6 +521,7 @@ func (s *Server) grantRefreshToken(w http.ResponseWriter, r *http.Request, clien
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
 		return
 	}
+	s.metrics.Inc("oidc_token_total", "grant", "refresh_token", "result", "success")
 	s.audit(r, store.AuditEvent{Event: store.EventRefreshIssued, Outcome: store.OutcomeSuccess,
 		UserID: user.ID, Email: user.Email, Detail: client.ClientID})
 	writeTokenResponse(w, tokenResponse{

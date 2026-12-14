@@ -420,6 +420,7 @@ func (s *Server) handleForgotSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ok, wait := s.registerIP.Allow("reset:" + s.clientIP(r)); !ok {
+		s.metrics.Inc("rate_limit_total", "scope", "reset")
 		s.tooManyRequests(w, r, wait, "请求过于频繁，请稍后再试。")
 		return
 	}

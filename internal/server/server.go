@@ -21,6 +21,7 @@ import (
 	"authsvc/internal/auth"
 	"authsvc/internal/config"
 	"authsvc/internal/mail"
+	"authsvc/internal/metrics"
 	"authsvc/internal/oidc"
 	"authsvc/internal/ratelimit"
 	"authsvc/internal/store"
@@ -44,6 +45,7 @@ type Server struct {
 	keysMu     sync.RWMutex
 	wa         *webauthn.WebAuthn
 	mail       mail.Sender
+	metrics    *metrics.Registry
 	argon      auth.Params
 	dummyHash  string
 	secret     []byte
@@ -125,6 +127,8 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.L
 		return nil, fmt.Errorf("server: embed static assets: %w", err)
 	}
 
+	s.metrics = metrics.New()
+
 	s.dummyHash, err = auth.DummyHash(s.argon)
 	if err != nil {
 		return nil, fmt.Errorf("server: build dummy hash: %w", err)
@@ -198,6 +202,7 @@ func loadTemplates() (map[string]*template.Template, error) {
 		"login", "register", "account", "error",
 		"account_password", "account_sessions", "account_passkeys",
 		"forgot", "reset", "message", "consent", "device", "account_api_tokens",
+		"login_mfa", "account_mfa",
 		"admin_dashboard", "admin_users", "admin_user", "admin_clients",
 		"admin_client_new", "admin_client", "admin_audit",
 	}
@@ -221,12 +226,16 @@ func (s *Server) buildHandler() http.Handler {
 
 	// Metadata and health.
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /readyz", s.handleReady)
+	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.handleDiscovery)
 	mux.HandleFunc("GET /jwks.json", s.handleJWKS)
 
 	// Browser authentication.
 	mux.HandleFunc("GET /login", s.handleLoginPage)
 	mux.HandleFunc("POST /login", s.handleLoginSubmit)
+	mux.HandleFunc("GET /login/mfa", s.handleMFAPage)
+	mux.HandleFunc("POST /login/mfa", s.handleMFASubmit)
 	mux.HandleFunc("GET /register", s.handleRegisterPage)
 	mux.HandleFunc("POST /register", s.handleRegisterSubmit)
 	mux.HandleFunc("POST /logout", s.handleLogoutSubmit)
@@ -261,6 +270,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /account/sessions/revoke-others", s.handleSessionRevokeOthers)
 	mux.HandleFunc("POST /account/deactivate", s.handleDeactivate)
 	mux.HandleFunc("POST /account/verify-email", s.handleVerifyEmailResend)
+	mux.HandleFunc("GET /account/mfa", s.handleMFASettings)
+	mux.HandleFunc("POST /account/mfa/begin", s.handleMFABegin)
+	mux.HandleFunc("POST /account/mfa/confirm", s.handleMFAConfirm)
+	mux.HandleFunc("POST /account/mfa/disable", s.handleMFADisable)
 	mux.HandleFunc("GET /account/api-tokens", s.handleAPITokenPage)
 	mux.HandleFunc("POST /account/api-tokens", s.handleAPITokenCreate)
 	mux.HandleFunc("POST /account/api-tokens/revoke", s.handleAPITokenRevoke)

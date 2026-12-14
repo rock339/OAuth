@@ -717,3 +717,41 @@ P1 已具备真实可用的 OIDC 端点，建议按 §12.1 六步迁移，首个
 - API 令牌上限 365 天，建议按用途命名并在用完后吊销。
 - 密钥轮换顺序必须是：`rotate` → 等待 ≥ access token 寿命 → `retire`。反过来会导致旧 token 立即失效。
 - 本环境无法验证：真机 WebAuthn、真实 SMTP、`-race`、Playwright；见 `docs/verification.md`。
+
+
+---
+
+## 17. P3 实现补充（MFA、指标、备份/恢复、接入能力）
+
+### 17.1 验收对照
+
+| P3 验收项 | 本次交付 | 说明 |
+| --- | --- | --- |
+| 五个项目逐个切换、旧路径下线 | **未执行（按用户约束）** | 五个仓库正在并行修改，本任务不触碰；改由 `docs/integration.md` 提供服务端能力与逐项目接入清单 |
+| 2 周无认证故障 | 无法在本环境验证 | 提供指标/告警建议与迁移检查表，观察期由运维执行 |
+| 恢复演练（DB + KEK） | 已实现并通过冒烟 | `authsvcd backup`（VACUUM INTO）+ `verify`（校验 KEK 可解密、签名可用）；`docs/operations.md` §3 给出步骤与 RPO/RTO |
+| 单实例故障 SLA | 已明确 | `docs/operations.md` §1：单实例、99.5%、RPO 24h、RTO 30min、降级行为 |
+| MFA（TOTP） | 已实现 | 绑定/确认/关闭、恢复码、登录二次验证、CLI 重置、重放防护（严格递增 step） |
+| 指标与告警 | 已实现 | `/metrics` Prometheus 文本；登录/限流/锁定/MFA/通行密钥/令牌/5xx 计数；`/readyz` |
+| 合规与隐私评审 | 已文档化 | `docs/operations.md` §6 数据清单、保留期、最小化与删除流程 |
+
+### 17.2 关键实现
+
+- **TOTP**（`internal/totp`）：RFC 6238 / HMAC-SHA1 / 30s / 6 位，±1 步容差；`AcceptMFAStep` 保证同一时间步不可重放；恢复码 10 枚、SHA-256 存储、一次性。
+- **登录流程**：密码校验通过后若已启用 MFA，签发 5 分钟挑战（DB + HttpOnly Cookie），跳 `/login/mfa`；TOTP 或恢复码成功后调用统一的 `completeLogin`（会话轮换、审计、指标）。Passkey 登录本身即双因子，不再叠加 TOTP（文档化）。
+- **指标**：进程内计数器，无外部依赖；标签集合有限，避免高基数；`/metrics` 不含用户数据。
+- **备份**：SQLite `VACUUM INTO` 生成一致性快照；`verify` 通过 `oidc.Ensure` 验证 KEK 能解密私钥。
+- **客户端接入**：新增 CLI `client create/list/disable/enable/rotate-secret`，让接入方无需人工建库记录即可开通 OIDC 客户端。
+- **审计保留**：启动时按 `AUTHSVC_AUDIT_RETENTION`（默认 90 天）清理，另有 `audit purge` 命令。
+- **Schema v4**：`mfa_totp`、`mfa_recovery_codes`、`mfa_challenges`；打开 v3 库时自动建表并记录版本。
+
+### 17.3 取舍与限制
+
+| 项 | 取舍 |
+| --- | --- |
+| 单实例 | 不为 P3 引入 PostgreSQL/Redis；SLA 与扩容前提写入运维手册，避免“看似可扩容” |
+| MFA 对 Passkey | Passkey 视为已满足双因子，避免重复验证；若合规要求“所有登录都必须 TOTP”，需在 P4 明确 |
+| MFA 密钥存储 | 复用 DB 文件权限；生产应确保 `AUTHSVC_KEY_KEK` 与 DB 分离（与签名私钥同一保护级别，P4 可做字段级加密） |
+| 指标 | 仅进程内、无 5xx 历史；重启清零。多实例前必须外置 |
+| 备份 | 不含自动定时任务；由部署层 cron 调用 `backup`，避免服务内再引入调度器 |
+| 五项目迁移 | 明确不在本仓库执行；仅提供服务端能力、示例与检查表 |

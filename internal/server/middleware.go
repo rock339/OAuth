@@ -69,6 +69,9 @@ func (s *Server) accessLog(next http.Handler) http.Handler {
 		start := s.now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
+		if rec.status >= http.StatusInternalServerError {
+			s.metrics.Inc("http_5xx_total", "path", normalizedPath(r.URL.Path))
+		}
 		s.log.LogAttrs(r.Context(), slog.LevelInfo, "http request",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
@@ -141,6 +144,22 @@ func (s *Server) clientIP(r *http.Request) string {
 		return ip.String()
 	}
 	return "unknown"
+}
+
+// normalizedPath keeps metric cardinality bounded by bucketing unknown paths.
+func normalizedPath(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/admin/"):
+		return "/admin/*"
+	case strings.HasPrefix(path, "/account/"):
+		return "/account/*"
+	case strings.HasPrefix(path, "/api/"):
+		return "/api/*"
+	case strings.HasPrefix(path, "/static/"):
+		return "/static/*"
+	default:
+		return path
+	}
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {

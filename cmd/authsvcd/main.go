@@ -99,6 +99,16 @@ func run() error {
 	if _, purgeErr := st.DeleteExpiredRefreshTokens(ctx, now); purgeErr != nil {
 		logger.Warn("purge expired refresh tokens", "error", purgeErr)
 	}
+	if _, purgeErr := st.DeleteExpiredMFAChallenges(ctx, now); purgeErr != nil {
+		logger.Warn("purge expired mfa challenges", "error", purgeErr)
+	}
+	if cfg.AuditRetention > 0 {
+		if removed, purgeErr := st.DeleteAuditBefore(ctx, now.Add(-cfg.AuditRetention)); purgeErr != nil {
+			logger.Warn("purge audit log", "error", purgeErr)
+		} else if removed > 0 {
+			logger.Info("purged audit rows", "count", removed, "retention", cfg.AuditRetention.String())
+		}
+	}
 
 	// Bootstrap administrators listed in AUTHSVC_ADMIN_EMAILS. Accounts must
 	// exist first (register, then restart); unknown addresses are skipped.

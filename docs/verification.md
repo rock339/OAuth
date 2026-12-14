@@ -371,3 +371,71 @@ ok  authsvc/internal/store
 - 邮件验证令牌 TTL 由 24h 调整为 30m（按 P2 验收标准；可用 `AUTHSVC_VERIFY_TOKEN_TTL` 覆盖）。
 - 签名密钥改为每次 JWKS/签发时从数据库重载，轮换与退役立即生效（不再依赖 30 秒缓存）。
 - schema v3 新增 `device_codes`、`api_tokens` 两张表；v2 库打开时自动创建。
+
+---
+
+# P3 验证记录（MFA / 指标 / 备份恢复 / 接入能力）
+
+## 1. 静态检查与测试
+
+```console
+$ go vet ./...
+（无输出）
+$ golangci-lint run ./...
+0 issues.
+$ go test ./...
+ok  authsvc/internal/{auth,cli,config,mail,metrics,oidc,ratelimit,server,store,totp}
+```
+
+- 顶层用例 **168** 个（含子测试 204 个）。
+- 新增覆盖：TOTP RFC 6238 向量与容差、MFA 绑定/确认/登录/恢复码一次性/重放拒绝/过期挑战/关闭需密码、CLI `reset-mfa`、CLI `client create/list/enable/disable/rotate-secret`、`backup`/`verify`、`audit purge`、指标导出与 `/readyz`、store 层 MFA/挑战/保留/备份。
+
+覆盖率：
+
+| 包 | 覆盖率 |
+| --- | --- |
+| `internal/auth` | 87.0% |
+| `internal/cli` | 75.8% |
+| `internal/config` | 76.4% |
+| `internal/mail` | 100.0% |
+| `internal/metrics` | 95.8% |
+| `internal/oidc` | 72.0% |
+| `internal/ratelimit` | 73.3% |
+| `internal/server` | 71.3% |
+| `internal/store` | 74.4% |
+| `internal/totp` | 90.2% |
+| **后端跨包合计（`-coverpkg=./internal/...`）** | **74.1%** |
+
+## 2. 真实进程冒烟
+
+环境：`18126`，SQLite `/tmp/p3-smoke`。
+
+| 步骤 | 实际结果 |
+| --- | --- |
+| `/readyz` | 200，含 `signing_key` |
+| MFA 绑定 | `/account/mfa` → begin → 显示 32 位 base32 密钥 → 用 RFC 算法生成 6 位码 → confirm 200，显示 10 枚恢复码（仅一次） |
+| MFA 登录 | 密码登录 303 到 `/login/mfa`；正确验证码 303，`/api/me` 200 |
+| 指标 | `auth_login_total{result="mfa_required"} 1`、`{result="success"} 1`、`auth_mfa_total{result="success"} 1` |
+| 备份 | `backup /tmp/p3-smoke/backup.db` → 217 KB 快照 |
+| 校验 | `verify` → `OK users=1 clients=0 signing_keys=1 active_kid=...` |
+| 客户端开通 | `client create -type public` 输出 `client_id`；`client list` 显示 enabled |
+| 审计清理 | `audit purge -days 90` 正常执行 |
+
+## 3. 未验证项（按要求标注）
+
+| 项 | 状态 | 原因 |
+| --- | --- | --- |
+| 五个项目实际切换 | **未执行** | 用户明确要求不动其它仓库（并行修改中）；仅交付服务端能力与 `docs/integration.md` |
+| 2 周观察期 | 未执行 | 需真实迁移后由运维观察 |
+| `-race` | 未执行 | 无 C 编译器（cgo） |
+| 真机 WebAuthn | 未验证 | 无真机；软 authenticator 覆盖协议层 |
+| 真实 SMTP | 未验证 | 无邮件通道 |
+| Playwright | 未执行 | 无前端构建链 |
+| 多实例/HA | 未验证 | P3 明确单实例 SLA，扩容前提写入运维手册 |
+| 备份异地恢复 | 仅本机演练 | 未接对象存储/异地机房；步骤与 RPO/RTO 已文档化 |
+
+## 4. 与设计文档的差异
+
+- P3 验收包含“五个项目逐个切换”，本次按用户约束未触碰其它仓库；服务端已提供客户端注册 CLI、接入指南与迁移检查表，实际切换由各项目负责人执行。
+- 新增 MFA 策略：Passkey 登录视为已满足双因子，不再叠加 TOTP（设计文档 P3 未细化，已写入 design.md §17.3）。
+- 审计保留默认 90 天，启动时清理；可用 `AUTHSVC_AUDIT_RETENTION` 调整。
