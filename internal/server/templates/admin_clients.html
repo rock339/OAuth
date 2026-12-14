@@ -1,0 +1,26 @@
+{{define "content"}}
+<h1 class="ds-title">应用管理</h1>
+<p class="ds-subtitle">每个接入 authsvc 的应用对应一个客户端。</p>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/admin/clients/new">注册新应用</a></li>
+</ul>
+
+<table class="ds-table">
+  <thead><tr><th>名称</th><th>Client ID</th><th>类型</th><th>回调数</th><th>状态</th><th>创建</th></tr></thead>
+  <tbody>
+    {{range .Data.Clients}}
+    <tr>
+      <td><a class="ds-link" href="/admin/clients/{{.ID}}">{{.Name}}</a></td>
+      <td class="ds-code-inline">{{.ID}}</td>
+      <td>{{.Type}}</td>
+      <td>{{.Redirects}}</td>
+      <td>{{if .Disabled}}已停用{{else}}启用{{end}}</td>
+      <td>{{.Created}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6">还没有注册应用</td></tr>
+    {{end}}
+  </tbody>
+</table>
+{{end}}

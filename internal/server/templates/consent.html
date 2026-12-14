@@ -1,0 +1,18 @@
+{{define "content"}}
+<h1 class="ds-title">授权确认</h1>
+<p class="ds-subtitle">{{.Data.ClientName}} 请求访问你的账号。</p>
+
+<ul class="ds-scope-list">
+  {{range .Data.Scopes}}
+  <li class="ds-scope"><span class="ds-scope__name">{{.Name}}</span><span class="ds-scope__desc">{{.Description}}</span></li>
+  {{end}}
+</ul>
+
+<form method="post" action="/authorize/consent">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  {{range .Data.Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}
+  <button class="ds-button" type="submit" name="action" value="allow">同意并继续</button>
+  <button class="ds-button ds-button--secondary ds-inline-top" type="submit" name="action" value="deny">拒绝</button>
+</form>
+<p class="ds-hint">同意后，该应用会记住本次授权的权限。你可以在账号页退出登录。</p>
+{{end}}

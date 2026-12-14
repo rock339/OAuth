@@ -1,0 +1,33 @@
+{{define "layout"}}<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="same-origin">
+  {{if .CSRFToken}}<meta name="csrf-token" content="{{.CSRFToken}}">{{end}}
+  <title>{{.Title}} · authsvc</title>
+  <link rel="stylesheet" href="/static/app.css">
+  {{if .Scripts}}<script src="/static/auth.js" defer></script>{{end}}
+</head>
+<body>
+  <div class="ds-page">
+    {{if .SignedIn}}
+    <nav class="ds-nav" aria-label="账号导航">
+      <a class="ds-link" href="/account">账号</a>
+      {{if .Admin}}<a class="ds-link" href="/admin">管理后台</a>{{end}}
+      <form method="post" action="/logout" class="ds-nav-form">
+        <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+        <button class="ds-link ds-link--button" type="submit">退出</button>
+      </form>
+    </nav>
+    {{end}}
+    <main class="ds-card">
+      {{if .Notice}}<div class="ds-notice" role="status">{{.Notice}}</div>{{end}}
+      {{if .Error}}<div class="ds-alert" role="alert">{{.Error}}</div>{{end}}
+      {{template "content" .}}
+    </main>
+    <p class="ds-footer">authsvc · 团队统一登录</p>
+  </div>
+</body>
+</html>{{end}}

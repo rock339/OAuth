@@ -1,0 +1,30 @@
+{{define "content"}}
+<h1 class="ds-title">注册账号</h1>
+<p class="ds-subtitle">注册后立即登录。密码至少 10 个字符，建议使用密码管理器生成。</p>
+
+<form method="post" action="/register" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <div class="ds-field">
+    <label class="ds-label" for="email">邮箱</label>
+    <input class="ds-input" id="email" name="email" type="email" autocomplete="username"
+           inputmode="email" spellcheck="false" required value="{{.Email}}">
+    <p class="ds-hint" id="email-hint">用于登录与账号找回，不会公开展示。</p>
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="password">密码</label>
+    <input class="ds-input" id="password" name="password" type="password"
+           autocomplete="new-password" required aria-describedby="password-hint">
+    <p class="ds-hint" id="password-hint">至少 10 个字符，避免使用常见密码。</p>
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="password_confirm">确认密码</label>
+    <input class="ds-input" id="password_confirm" name="password_confirm" type="password"
+           autocomplete="new-password" required>
+  </div>
+  <button class="ds-button" type="submit">创建账号</button>
+</form>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/login">已有账号？登录</a></li>
+</ul>
+{{end}}

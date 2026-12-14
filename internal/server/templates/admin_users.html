@@ -1,0 +1,35 @@
+{{define "content"}}
+<h1 class="ds-title">用户管理</h1>
+<p class="ds-subtitle">共 {{.Data.Total}} 个用户。</p>
+
+<form method="get" action="/admin/users" class="ds-search">
+  <label class="ds-label" for="q">按邮箱检索</label>
+  <input class="ds-input" id="q" name="q" type="search" value="{{.Data.Query}}" placeholder="例如 alice@example.com">
+  <button class="ds-button ds-button--secondary" type="submit">检索</button>
+</form>
+
+<table class="ds-table">
+  <thead><tr><th>邮箱</th><th>角色</th><th>状态</th><th>验证</th><th>会话</th><th>通行密钥</th><th>创建</th></tr></thead>
+  <tbody>
+    {{range .Data.Users}}
+    <tr>
+      <td><a class="ds-link" href="/admin/users/{{.ID}}">{{.Email}}</a></td>
+      <td>{{.Role}}</td>
+      <td>{{.Status}}</td>
+      <td>{{if .Verified}}是{{else}}否{{end}}</td>
+      <td>{{.Sessions}}</td>
+      <td>{{.Passkeys}}</td>
+      <td>{{.Created}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="7">没有匹配的用户</td></tr>
+    {{end}}
+  </tbody>
+</table>
+
+<nav class="ds-pager" aria-label="分页">
+  {{if .Data.HasPrev}}<a class="ds-link" href="/admin/users?q={{.Data.Query | urlquery}}&page={{.Data.Page | add -1}}">上一页</a>{{end}}
+  <span class="ds-hint">第 {{.Data.Page}} 页</span>
+  {{if .Data.HasNext}}<a class="ds-link" href="/admin/users?q={{.Data.Query | urlquery}}&page={{.Data.Page | add 1}}">下一页</a>{{end}}
+</nav>
+{{end}}

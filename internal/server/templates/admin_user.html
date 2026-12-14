@@ -1,0 +1,71 @@
+{{define "content"}}
+<h1 class="ds-title">用户详情</h1>
+<p class="ds-subtitle">{{.Data.Email}}</p>
+
+<dl class="ds-meta">
+  <div><dt>ID</dt><dd>{{.Data.ID}}</dd></div>
+  <div><dt>角色</dt><dd>{{.Data.Role}}</dd></div>
+  <div><dt>状态</dt><dd>{{.Data.Status}}</dd></div>
+  <div><dt>邮箱验证</dt><dd>{{.Data.Verified}}</dd></div>
+  <div><dt>创建时间</dt><dd>{{.Data.Created}}</dd></div>
+</dl>
+
+{{if .Data.ResetLink}}
+<div class="ds-notice">
+  <p>一次性重置链接（{{.Data.ResetLink}}），请通过安全渠道转交用户。</p>
+  <p class="ds-code">{{.Data.ResetLink}}</p>
+</div>
+{{end}}
+
+<div class="ds-actions">
+  {{if .Data.IsSelf}}
+  <p class="ds-hint">这是你自己的账号，不能停用或删除。</p>
+  {{else}}
+  <form method="post" action="/admin/users/{{.Data.ID}}/status" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    {{if eq .Data.Status "active"}}
+    <button class="ds-button ds-button--secondary" type="submit" name="action" value="disable">停用账号</button>
+    {{else}}
+    <button class="ds-button ds-button--secondary" type="submit" name="action" value="enable">启用账号</button>
+    {{end}}
+  </form>
+  <form method="post" action="/admin/users/{{.Data.ID}}/reset" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button class="ds-button ds-button--secondary" type="submit">生成重置链接并踢出会话</button>
+  </form>
+  <form method="post" action="/admin/users/{{.Data.ID}}/delete" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <input type="hidden" name="confirm" value="yes">
+    <button class="ds-button ds-button--danger" type="submit">删除账号</button>
+  </form>
+  {{end}}
+</div>
+
+<h2 class="ds-heading">会话</h2>
+<table class="ds-table">
+  <thead><tr><th>创建</th><th>最近活动</th><th>IP</th><th>状态</th></tr></thead>
+  <tbody>
+    {{range .Data.Sessions}}
+    <tr><td>{{.Created}}</td><td>{{.LastSeen}}</td><td>{{.IP}}</td><td>{{if .Active}}有效{{else}}已失效{{end}}</td></tr>
+    {{else}}
+    <tr><td colspan="4">暂无会话</td></tr>
+    {{end}}
+  </tbody>
+</table>
+
+<h2 class="ds-heading">通行密钥</h2>
+<table class="ds-table">
+  <thead><tr><th>名称</th><th>创建</th><th>最近使用</th></tr></thead>
+  <tbody>
+    {{range .Data.Passkeys}}
+    <tr><td>{{.Name}}</td><td>{{.Created}}</td><td>{{.LastUsed}}</td></tr>
+    {{else}}
+    <tr><td colspan="3">暂无通行密钥</td></tr>
+    {{end}}
+  </tbody>
+</table>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/admin/users">返回用户列表</a></li>
+</ul>
+{{end}}

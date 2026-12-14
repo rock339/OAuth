@@ -1,0 +1,25 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - gosec
+    - misspell
+    - noctx
+    - sqlclosecheck
+    - unconvert
+  exclusions:
+    rules:
+      # Test fixtures embed fake passwords and hand-built cookies on purpose.
+      - linters: [gosec]
+        path: _test\.go
+        text: "G101|G124"
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

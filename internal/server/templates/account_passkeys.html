@@ -1,0 +1,45 @@
+{{define "content"}}
+<h1 class="ds-title">通行密钥</h1>
+<p class="ds-subtitle">通行密钥使用设备指纹/面容或安全密钥替代密码，可注册多枚。</p>
+
+<div class="ds-alert" id="passkey-error" role="alert" hidden></div>
+<button class="ds-button" type="button" data-action="passkey-register">注册新的通行密钥</button>
+
+{{if .Data.Passkeys}}
+<table class="ds-table ds-inline-top">
+  <thead>
+    <tr><th>名称</th><th>创建</th><th>最近使用</th><th>操作</th></tr>
+  </thead>
+  <tbody>
+    {{range .Data.Passkeys}}
+    <tr>
+      <td>
+        <form method="post" action="/account/passkeys/rename" class="ds-inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="credential_id" value="{{.ID}}">
+          <label class="ds-visually-hidden" for="name-{{.ID}}">名称</label>
+          <input class="ds-input ds-input--compact" id="name-{{.ID}}" name="name" value="{{.Name}}" maxlength="40">
+          <button class="ds-link ds-link--button" type="submit">重命名</button>
+        </form>
+      </td>
+      <td>{{.Created}}</td>
+      <td>{{.LastUsed}}</td>
+      <td>
+        <form method="post" action="/account/passkeys/delete" class="ds-inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="credential_id" value="{{.ID}}">
+          <button class="ds-link ds-link--button" type="submit">删除</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="ds-hint">还没有注册通行密钥。</p>
+{{end}}
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account">返回账号</a></li>
+</ul>
+{{end}}

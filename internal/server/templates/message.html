@@ -1,0 +1,14 @@
+{{define "content"}}
+<h1 class="ds-title">{{.Title}}</h1>
+{{if .Data}}{{with .Data}}{{if .ShowLogoutForm}}
+<p class="ds-subtitle">确认退出当前账号？</p>
+<form method="post" action="/logout">
+  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+  <button class="ds-button" type="submit">退出登录</button>
+</form>
+{{end}}{{end}}{{end}}
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account">返回账号</a></li>
+  <li><a class="ds-link" href="/login">登录页</a></li>
+</ul>
+{{end}}
