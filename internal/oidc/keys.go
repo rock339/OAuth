@@ -265,3 +265,33 @@ func newGCM(kek []byte) (cipher.AEAD, error) {
 	}
 	return gcm, nil
 }
+
+// Rotate generates and persists a new signing key. The new key becomes the
+// active one (newest created_at wins) while existing keys stay published, so
+// tokens signed before the rotation remain verifiable during the overlap.
+func Rotate(ctx context.Context, st *store.Store, kek []byte, now time.Time) (string, error) {
+	existing, err := st.ListAllSigningKeys(ctx)
+	if err != nil {
+		return "", err
+	}
+	createdAt := now.UTC().Unix()
+	for _, k := range existing {
+		if k.CreatedAt >= createdAt {
+			createdAt = k.CreatedAt + 1
+		}
+	}
+	created, err := generate(kek, time.Unix(createdAt, 0))
+	if err != nil {
+		return "", err
+	}
+	if err := st.InsertSigningKey(ctx, created, now); err != nil {
+		return "", fmt.Errorf("oidc: persist rotated signing key: %w", err)
+	}
+	return created.KID, nil
+}
+
+// Retire marks a key as no longer published. Callers must wait out the
+// documented overlap (max token lifetime + clock skew) before retiring.
+func Retire(ctx context.Context, st *store.Store, kid string, now time.Time) error {
+	return st.RetireSigningKey(ctx, kid, now)
+}

@@ -76,3 +76,37 @@ func scanSigningKey(row *sql.Row) (SigningKey, error) {
 	}
 	return k, nil
 }
+
+// RetireSigningKey stops publishing a key. Tokens already signed with it keep
+// working until the overlap window ends (i.e. until consumers refresh JWKS).
+func (s *Store) RetireSigningKey(ctx context.Context, kid string, now time.Time) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE signing_keys SET retired_at = ? WHERE kid = ? AND retired_at = 0`, unix(now), kid)
+	if err != nil {
+		return fmt.Errorf("store: retire signing key: %w", err)
+	}
+	return requireOneRow(res, "retire signing key")
+}
+
+// ListAllSigningKeys includes retired keys, for admin/CLI output.
+func (s *Store) ListAllSigningKeys(ctx context.Context) ([]SigningKey, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT kid, alg, public_jwk, private_pem, created_at, retired_at
+		FROM signing_keys ORDER BY created_at DESC, kid DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list all signing keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []SigningKey
+	for rows.Next() {
+		var k SigningKey
+		if err := rows.Scan(&k.KID, &k.Alg, &k.PublicJWK, &k.PrivatePEM, &k.CreatedAt, &k.RetiredAt); err != nil {
+			return nil, fmt.Errorf("store: scan signing key: %w", err)
+		}
+		out = append(out, k)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate signing keys: %w", err)
+	}
+	return out, nil
+}

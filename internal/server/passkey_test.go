@@ -15,6 +15,8 @@ import (
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
+
+	"authsvc/internal/store"
 )
 
 // softAuthenticator is a software WebAuthn authenticator used in tests. It
@@ -28,6 +30,8 @@ type softAuthenticator struct {
 	rpID       string
 	origin     string
 	signCount  uint32
+	// forcedCount overrides the counter for the next assertion (anomaly tests).
+	forcedCount *uint32
 }
 
 func newSoftAuthenticator(t *testing.T, rpID, origin string) *softAuthenticator {
@@ -162,7 +166,12 @@ func (a *softAuthenticator) assertionResponse(t *testing.T, body, challengeOverr
 	if err != nil {
 		t.Fatalf("marshal client data: %v", err)
 	}
-	a.signCount++
+	if a.forcedCount != nil {
+		a.signCount = *a.forcedCount
+		a.forcedCount = nil
+	} else {
+		a.signCount++
+	}
 	authData := a.authenticatorData(false)
 	clientHash := sha256.Sum256(clientData)
 	signed := append(append([]byte{}, authData...), clientHash[:]...)
@@ -353,5 +362,39 @@ func TestPasskeyLoginUnknownAccount(t *testing.T) {
 	wantStatus(t, res, http.StatusBadRequest, "unknown account passkey")
 	if !strings.Contains(res.body, "无法使用通行密钥") && !strings.Contains(res.body, "尚未注册") {
 		t.Fatalf("unexpected body: %s", res.body)
+	}
+}
+
+func TestPasskeySignCountAnomalyIsAudited(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	env.createUser(t, "anomaly@example.com", "flannel-orbit-71", "")
+	wantStatus(t, env.login(t, "anomaly@example.com", "flannel-orbit-71"), http.StatusSeeOther, "login")
+	auth := newSoftAuthenticator(t, "authsvc.test", "http://authsvc.test")
+	env.registerPasskey(t, auth)
+
+	// First passkey login stores sign_count=1.
+	csrf := env.csrfFrom(t, "/account")
+	env.post(t, "/logout", map[string][]string{"csrf_token": {csrf}})
+	loginCSRF := env.csrfFrom(t, "/login")
+	begin := env.requestJSON(t, "/passkey/begin", map[string]string{"email": "anomaly@example.com"},
+		map[string]string{"X-CSRF-Token": loginCSRF})
+	wantStatus(t, env.requestJSON(t, "/passkey/finish", auth.assertionResponse(t, begin.body, ""),
+		map[string]string{"X-CSRF-Token": loginCSRF}), http.StatusOK, "first passkey login")
+
+	// A counter that does not increase triggers the clone warning.
+	csrf = env.csrfFrom(t, "/account")
+	env.post(t, "/logout", map[string][]string{"csrf_token": {csrf}})
+	loginCSRF = env.csrfFrom(t, "/login")
+	begin = env.requestJSON(t, "/passkey/begin", map[string]string{"email": "anomaly@example.com"},
+		map[string]string{"X-CSRF-Token": loginCSRF})
+	zero := uint32(0)
+	auth.forcedCount = &zero
+	wantStatus(t, env.requestJSON(t, "/passkey/finish", auth.assertionResponse(t, begin.body, ""),
+		map[string]string{"X-CSRF-Token": loginCSRF}), http.StatusOK, "anomalous counter login")
+
+	n, err := env.st.CountAudit(t.Context(), store.EventPasskeyAnomaly)
+	if err != nil || n != 1 {
+		t.Fatalf("anomaly audit n=%d err=%v", n, err)
 	}
 }

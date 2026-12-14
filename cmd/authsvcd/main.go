@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"authsvc/internal/cli"
 	"authsvc/internal/config"
 	"authsvc/internal/server"
 	"authsvc/internal/store"
@@ -41,7 +42,13 @@ func run() error {
 		cfg.Listen = *listen
 	}
 
-	logger := newLogger(cfg.LogLevel)
+	// Administrative commands keep stdout for their human-readable result and
+	// send structured logs to stderr, so piping CLI output stays usable.
+	logOut := os.Stdout
+	if len(flag.Args()) > 0 {
+		logOut = os.Stderr
+	}
+	logger := newLogger(cfg.LogLevel, logOut)
 	for _, warning := range cfg.Warnings() {
 		// Warnings are constant strings built from config validation, not user
 		// input, so log injection is not a concern here.
@@ -66,6 +73,12 @@ func run() error {
 	}()
 
 	now := time.Now()
+	// Administrative subcommands (user/key) run against the same database and
+	// exit without starting the HTTP server.
+	if args := flag.Args(); len(args) > 0 {
+		return cli.Run(ctx, args, cfg, st, logger, os.Stdout)
+	}
+
 	if removed, purgeErr := st.DeleteExpiredSessions(ctx, now); purgeErr != nil {
 		logger.Warn("purge expired sessions", "error", purgeErr)
 	} else if removed > 0 {
@@ -147,7 +160,7 @@ func run() error {
 	return nil
 }
 
-func newLogger(level string) *slog.Logger {
+func newLogger(level string, out *os.File) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: slog.LevelInfo}
 	switch level {
 	case "debug":
@@ -157,5 +170,5 @@ func newLogger(level string) *slog.Logger {
 	case "error":
 		opts.Level = slog.LevelError
 	}
-	return slog.New(slog.NewJSONHandler(os.Stdout, opts)).With("service", "authsvc")
+	return slog.New(slog.NewJSONHandler(out, opts)).With("service", "authsvc")
 }

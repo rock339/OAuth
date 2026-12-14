@@ -304,6 +304,8 @@ func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
 		s.grantAuthorizationCode(w, r, client)
 	case "refresh_token":
 		s.grantRefreshToken(w, r, client)
+	case deviceGrantType:
+		s.grantDeviceCode(w, r, client)
 	default:
 		oauthErrorJSON(w, http.StatusBadRequest, "unsupported_grant_type", "仅支持 authorization_code 与 refresh_token")
 	}
@@ -410,7 +412,7 @@ func (s *Server) grantAuthorizationCode(w http.ResponseWriter, r *http.Request, 
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
 		return
 	}
-	idToken, err := s.buildIDToken(user, client.ClientID, code.Nonce, code.Scope, accessToken, code.AuthTime)
+	idToken, err := s.buildIDToken(r.Context(), user, client.ClientID, code.Nonce, code.Scope, accessToken, code.AuthTime)
 	if err != nil {
 		s.log.Error("build id token", "error", err)
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
@@ -510,7 +512,7 @@ func (s *Server) grantRefreshToken(w http.ResponseWriter, r *http.Request, clien
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
 		return
 	}
-	idToken, err := s.buildIDToken(user, client.ClientID, current.Nonce, current.Scope, accessToken, current.AuthTime)
+	idToken, err := s.buildIDToken(r.Context(), user, client.ClientID, current.Nonce, current.Scope, accessToken, current.AuthTime)
 	if err != nil {
 		s.log.Error("build id token", "error", err)
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
@@ -591,7 +593,7 @@ func (s *Server) newRefreshToken(ctx context.Context, userID, clientID, scope, n
 	return raw, nil
 }
 
-func (s *Server) buildIDToken(user store.User, clientID, nonce, scope, accessToken string, authTime int64) (string, error) {
+func (s *Server) buildIDToken(ctx context.Context, user store.User, clientID, nonce, scope, accessToken string, authTime int64) (string, error) {
 	now := s.now()
 	jti, err := auth.NewToken(12)
 	if err != nil {
@@ -621,7 +623,7 @@ func (s *Server) buildIDToken(user store.User, clientID, nonce, scope, accessTok
 		}
 		claims["name"] = name
 	}
-	return s.keys.SignJWT(claims)
+	return s.currentKeys(ctx).SignJWT(claims)
 }
 
 func accessTokenHash(token string) string {
@@ -663,23 +665,18 @@ func (s *Server) handleUserinfo(w http.ResponseWriter, r *http.Request) {
 		oauthErrorJSON(w, http.StatusUnauthorized, "invalid_token", "缺少访问令牌")
 		return
 	}
-	token, err := s.st.AccessTokenByHash(r.Context(), auth.HashToken(raw))
-	if err != nil || !token.Valid(s.now()) {
+	user, scope, ok := s.resolveBearer(r.Context(), raw, s.now())
+	if !ok {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="authsvc", error="invalid_token"`)
 		oauthErrorJSON(w, http.StatusUnauthorized, "invalid_token", "访问令牌无效或已过期")
 		return
 	}
-	user, err := s.st.UserByID(r.Context(), token.UserID)
-	if err != nil || user.Status != store.UserStatusActive {
-		oauthErrorJSON(w, http.StatusUnauthorized, "invalid_token", "账号不可用")
-		return
-	}
 	claims := map[string]any{"sub": user.ID}
-	if scopeContains(token.Scope, scopeEmail) {
+	if scopeContains(scope, scopeEmail) {
 		claims["email"] = user.Email
 		claims["email_verified"] = user.EmailVerified()
 	}
-	if scopeContains(token.Scope, scopeProfile) {
+	if scopeContains(scope, scopeProfile) {
 		name := user.DisplayName
 		if name == "" {
 			name = user.Email
@@ -710,7 +707,7 @@ func (s *Server) handleRPInitiatedLogout(w http.ResponseWriter, r *http.Request)
 
 	clientID := ""
 	if hint != "" {
-		claims, err := s.keys.VerifyJWT(hint)
+		claims, err := s.currentKeys(r.Context()).VerifyJWT(hint)
 		if err != nil {
 			s.renderError(w, r, http.StatusBadRequest, "id_token_hint 无效。")
 			return

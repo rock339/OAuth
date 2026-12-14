@@ -38,11 +38,13 @@ type Config struct {
 	SessionIdleTTL     time.Duration
 	SessionAbsoluteTTL time.Duration
 
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	AuthCodeTTL     time.Duration
-	ResetTokenTTL   time.Duration
-	VerifyTokenTTL  time.Duration
+	AccessTokenTTL     time.Duration
+	RefreshTokenTTL    time.Duration
+	AuthCodeTTL        time.Duration
+	ResetTokenTTL      time.Duration
+	VerifyTokenTTL     time.Duration
+	DeviceCodeTTL      time.Duration
+	DevicePollInterval time.Duration
 
 	WebAuthnRPID    string
 	WebAuthnRPName  string
@@ -79,6 +81,8 @@ type fileConfig struct {
 	AuthCodeTTL          *string  `json:"auth_code_ttl"`
 	ResetTokenTTL        *string  `json:"reset_token_ttl"`
 	VerifyTokenTTL       *string  `json:"verify_token_ttl"`
+	DeviceCodeTTL        *string  `json:"device_code_ttl"`
+	DevicePollInterval   *string  `json:"device_poll_interval"`
 	WebAuthnRPID         *string  `json:"webauthn_rpid"`
 	WebAuthnRPName       *string  `json:"webauthn_rp_name"`
 	WebAuthnOrigins      []string `json:"webauthn_origins"`
@@ -109,7 +113,9 @@ func Defaults() Config {
 		RefreshTokenTTL:      720 * time.Hour,
 		AuthCodeTTL:          60 * time.Second,
 		ResetTokenTTL:        30 * time.Minute,
-		VerifyTokenTTL:       24 * time.Hour,
+		VerifyTokenTTL:       30 * time.Minute,
+		DeviceCodeTTL:        10 * time.Minute,
+		DevicePollInterval:   5 * time.Second,
 		WebAuthnRPName:       "authsvc 统一登录",
 		Argon2:               auth.DefaultParams,
 		LoginIPCapacity:      20,
@@ -199,6 +205,8 @@ func applyFile(cfg *Config, path string) error {
 		{f.AuthCodeTTL, &cfg.AuthCodeTTL, "auth_code_ttl"},
 		{f.ResetTokenTTL, &cfg.ResetTokenTTL, "reset_token_ttl"},
 		{f.VerifyTokenTTL, &cfg.VerifyTokenTTL, "verify_token_ttl"},
+		{f.DeviceCodeTTL, &cfg.DeviceCodeTTL, "device_code_ttl"},
+		{f.DevicePollInterval, &cfg.DevicePollInterval, "device_poll_interval"},
 	} {
 		if err := setDuration(item.raw, item.dst, item.field); err != nil {
 			return err
@@ -314,6 +322,8 @@ func applyEnv(cfg *Config) error {
 		{"AUTHSVC_AUTH_CODE_TTL", &cfg.AuthCodeTTL},
 		{"AUTHSVC_RESET_TOKEN_TTL", &cfg.ResetTokenTTL},
 		{"AUTHSVC_VERIFY_TOKEN_TTL", &cfg.VerifyTokenTTL},
+		{"AUTHSVC_DEVICE_CODE_TTL", &cfg.DeviceCodeTTL},
+		{"AUTHSVC_DEVICE_POLL_INTERVAL", &cfg.DevicePollInterval},
 		{"AUTHSVC_SESSION_IDLE", &cfg.SessionIdleTTL},
 		{"AUTHSVC_SESSION_ABSOLUTE", &cfg.SessionAbsoluteTTL},
 		{"AUTHSVC_RATE_LIMIT_WINDOW", &cfg.RateLimitWindow},
@@ -412,10 +422,14 @@ func (c Config) Validate() error {
 		{"auth code", c.AuthCodeTTL},
 		{"reset token", c.ResetTokenTTL},
 		{"verify token", c.VerifyTokenTTL},
+		{"device code", c.DeviceCodeTTL},
 	} {
 		if item.ttl <= 0 {
 			return fmt.Errorf("config: %s TTL must be positive", item.name)
 		}
+	}
+	if c.DevicePollInterval < time.Second {
+		return errors.New("config: device poll interval must be at least 1s")
 	}
 	if c.AccessTokenTTL >= c.RefreshTokenTTL {
 		return errors.New("config: access token TTL must be shorter than refresh token TTL")

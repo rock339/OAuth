@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -40,6 +41,7 @@ type Server struct {
 	pages      map[string]*template.Template
 	assets     fs.FS
 	keys       *oidc.KeySet
+	keysMu     sync.RWMutex
 	wa         *webauthn.WebAuthn
 	mail       mail.Sender
 	argon      auth.Params
@@ -164,13 +166,38 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.L
 func (s *Server) Handler() http.Handler { return s.handler }
 
 // ActiveKID exposes the current signing key id (startup logging, tests).
-func (s *Server) ActiveKID() string { return s.keys.ActiveKID() }
+func (s *Server) ActiveKID() string {
+	s.keysMu.RLock()
+	defer s.keysMu.RUnlock()
+	return s.keys.ActiveKID()
+}
+
+// currentKeys reloads the key set from the database so that a rotation or
+// retirement performed through the CLI is reflected immediately, and so that
+// the key used for signing is always part of the published JWKS.
+func (s *Server) currentKeys(ctx context.Context) *oidc.KeySet {
+	return s.reloadKeys(ctx)
+}
+
+// reloadKeys re-reads signing keys from the database. Used by /jwks.json and
+// after key rotation/retirement.
+func (s *Server) reloadKeys(ctx context.Context) *oidc.KeySet {
+	s.keysMu.Lock()
+	defer s.keysMu.Unlock()
+	keys, err := oidc.Ensure(ctx, s.st, s.cfg.KeyEncryptionKey, s.now())
+	if err != nil {
+		s.log.Error("reload signing keys", "error", err)
+		return s.keys
+	}
+	s.keys = keys
+	return keys
+}
 
 func loadTemplates() (map[string]*template.Template, error) {
 	names := []string{
 		"login", "register", "account", "error",
 		"account_password", "account_sessions", "account_passkeys",
-		"forgot", "reset", "message", "consent",
+		"forgot", "reset", "message", "consent", "device", "account_api_tokens",
 		"admin_dashboard", "admin_users", "admin_user", "admin_clients",
 		"admin_client_new", "admin_client", "admin_audit",
 	}
@@ -208,6 +235,10 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /authorize", s.handleAuthorize)
 	mux.HandleFunc("POST /authorize/consent", s.handleConsentSubmit)
 	mux.HandleFunc("POST /token", s.handleToken)
+	mux.HandleFunc("POST /device_authorization", s.handleDeviceAuthorization)
+	mux.HandleFunc("GET /device", s.handleDevicePage)
+	mux.HandleFunc("POST /device/decision", s.handleDeviceDecision)
+	mux.HandleFunc("POST /introspect", s.handleIntrospect)
 	mux.HandleFunc("GET /userinfo", s.handleUserinfo)
 	mux.HandleFunc("POST /userinfo", s.handleUserinfo)
 	mux.HandleFunc("GET /logout", s.handleRPInitiatedLogout)
@@ -230,6 +261,9 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("POST /account/sessions/revoke-others", s.handleSessionRevokeOthers)
 	mux.HandleFunc("POST /account/deactivate", s.handleDeactivate)
 	mux.HandleFunc("POST /account/verify-email", s.handleVerifyEmailResend)
+	mux.HandleFunc("GET /account/api-tokens", s.handleAPITokenPage)
+	mux.HandleFunc("POST /account/api-tokens", s.handleAPITokenCreate)
+	mux.HandleFunc("POST /account/api-tokens/revoke", s.handleAPITokenRevoke)
 
 	// Password reset and address verification.
 	mux.HandleFunc("GET /forgot-password", s.handleForgotPage)

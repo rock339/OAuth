@@ -167,7 +167,7 @@ GET /logout?id_token_hint=<ID Token>&post_logout_redirect_uri=https://app.exampl
 | --- | --- |
 | 修改密码 | 校验当前密码；成功后吊销其他会话、全部刷新/访问令牌，并为当前浏览器新建会话 |
 | 找回密码 | 邮件发送一次性链接（30 分钟）；无论邮箱是否存在都返回同一提示 |
-| 邮箱验证 | 注册后自动发送（24 小时有效）；也可在账号页重发 |
+| 邮箱验证 | 注册后自动发送（30 分钟有效，与 P2 验收一致）；也可在账号页重发 |
 | 会话管理 | 列出会话（IP/UA/最近活动），可单条或批量吊销 |
 | 停用账号 | 需密码确认；停用后全部凭据失效，仅管理员可恢复 |
 
@@ -198,4 +198,87 @@ go run ./examples/rp-minimal
 
 ## 8. 明确不支持
 
-SAML、LDAP/AD、SCIM、OIDC implicit/hybrid、password grant、动态客户端注册、设备授权（RFC 8628，P2）、令牌内省端点、SCIM/角色管理。业务授权仍由各项目自行判断。
+SAML、LDAP/AD、SCIM、OIDC implicit/hybrid、password grant、动态客户端注册、令牌撤销端点（RFC 7009）。设备授权与内省已在 P2 提供，见下。业务授权仍由各项目自行判断。
+
+
+## 9. 设备授权（RFC 8628，P2）
+
+适用于 CLI、机顶盒、无法运行浏览器的设备。
+
+```bash
+# 1. 设备端申请授权（客户端认证同 /token）
+curl -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ISSUER/device_authorization" \
+  -d "scope=openid profile email offline_access"
+
+# 返回 device_code、user_code（形如 ABCD-EFGH）、verification_uri、interval、expires_in
+
+# 2. 用户在任意浏览器打开 $ISSUER/device，登录并输入 user_code 确认
+
+# 3. 设备端按 interval 轮询
+curl -u "$CLIENT_ID:$CLIENT_SECRET" -X POST "$ISSUER/token" \
+  -d "grant_type=urn:ietf:params:oauth:grant-type:device_code" \
+  -d "device_code=$DEVICE_CODE"
+```
+
+轮询错误（均为 400，扁平错误格式）：
+
+| error | 含义 | 客户端动作 |
+| --- | --- | --- |
+| `authorization_pending` | 用户尚未确认 | 按 interval 继续 |
+| `slow_down` | 轮询过快，服务端已把间隔 +5s | 增大间隔后继续 |
+| `access_denied` | 用户拒绝 | 停止并提示 |
+| `expired_token` | 设备码过期（默认 10 分钟） | 重新发起 |
+
+- `user_code` 不区分大小写，可省略连字符；错误的用户码不会泄露设备信息。
+- 授权后 `device_code` 一次性消费；scope 含 `offline_access` 时同时签发刷新令牌。
+
+## 10. API 令牌与令牌内省
+
+### 10.1 API 令牌（面向脚本/CLI）
+
+- 账号页 `/account/api-tokens` 创建：名称、有效期（1–365 天）、权限（`profile`/`email`）。
+- 令牌形如 `asv_...`，**只在创建时显示一次**；数据库只存 SHA-256 与展示前缀。
+- 可作为 Bearer 令牌调用 `/userinfo`；按 scope 返回 `sub`、`email`、`name`。
+- 可随时吊销；吊销/过期/账号停用后立即失效（每次请求查库）。
+
+### 10.2 内省（RFC 7662）
+
+资源服务器以**机密客户端**身份认证后校验任意令牌：
+
+```bash
+curl -u "$SERVICE_CLIENT_ID:$SERVICE_CLIENT_SECRET" -X POST "$ISSUER/introspect" \
+  -d "token=$TOKEN"
+```
+
+```json
+{"active":true,"token_type":"Bearer","client_id":"rp_service","sub":"u_...","scope":"openid email","exp":1797893121,"iat":1797288321}
+```
+
+- 未知/过期/吊销令牌返回 `{"active":false}`（HTTP 200）。
+- API 令牌的内省结果额外包含 `username`，不返回 `client_id`。
+- 公共客户端与匿名调用一律 401 `invalid_client`。
+
+## 11. 管理与运维 CLI
+
+```bash
+authsvcd -config /etc/authsvc.json user disable  alice@example.com
+authsvcd -config /etc/authsvc.json user enable   alice@example.com
+authsvcd -config /etc/authsvc.json user revoke-sessions alice@example.com
+authsvcd -config /etc/authsvc.json user promote  alice@example.com
+authsvcd -config /etc/authsvc.json key list
+authsvcd -config /etc/authsvc.json key rotate
+authsvcd -config /etc/authsvc.json key retire <kid>
+```
+
+- 命令直接操作 SQLite，审计事件带 `request_id=cli`、`user_agent=authsvcd-cli`。
+- 结构化日志写 stderr，stdout 只保留命令结果，便于管道处理。
+- `user disable` 会同时吊销会话、刷新令牌与访问令牌；`promote` 授予管理员角色。
+- `key retire` 拒绝退役最后一个未退役密钥。
+
+## 12. 签名密钥轮换 runbook
+
+1. `authsvcd key rotate`：生成新密钥并立即成为活跃密钥。
+2. 运行中的服务在下次签发令牌或拉取 `/jwks.json` 时自动重新加载密钥（无需重启）；新 JWKS 同时包含新旧两把公钥。
+3. 等待至少「access token 最长寿命 + 时钟偏移」（默认 1 小时）后，旧令牌自然过期。
+4. `authsvcd key retire <old_kid>`：从 JWKS 移除旧公钥。此后再用旧密钥签发的 token 将无法验签。
+5. 密钥材料加密依赖 `AUTHSVC_KEY_KEK`；轮换 KEK 前需先解密重包（P2 未提供自动命令，见设计文档风险 R6）。

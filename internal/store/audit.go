@@ -42,6 +42,15 @@ const (
 	EventAdminClientNew    = "admin.client.created"
 	EventAdminClientSecret = "admin.client.secret_rotated"
 	EventAdminClientStatus = "admin.client.status"
+
+	EventPasskeyAnomaly = "passkey.sign_count_anomaly" //nolint:gosec // G101: audit event name
+	EventDeviceApproved = "device.approved"
+	EventDeviceDenied   = "device.denied"
+	EventDeviceToken    = "device.token.issued"
+	EventAPITokenNew    = "api_token.created"
+	EventAPITokenRevoke = "api_token.revoked"
+	EventKeyRotated     = "key.rotated"
+	EventKeyRetired     = "key.retired"
 )
 
 // Audit outcomes.
@@ -146,9 +155,8 @@ func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]AuditRecord, in
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, at, event, outcome, user_id, email, ip, user_agent, request_id, detail
-		FROM audit_log WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?`,
-		append(args, limit, f.Offset)...)
+	query := `SELECT id, at, event, outcome, user_id, email, ip, user_agent, request_id, detail FROM audit_log WHERE ` + where + ` ORDER BY id DESC LIMIT ? OFFSET ?` //nolint:gosec // G202: where holds constant fragments only
+	rows, err := s.db.QueryContext(ctx, query, append(args, limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list audit: %w", err)
 	}

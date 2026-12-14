@@ -25,7 +25,7 @@ var ErrConflict = errors.New("store: conflict")
 var ErrAlreadyUsed = errors.New("store: already used")
 
 // schemaVersion is bumped whenever the schema changes.
-const schemaVersion = 2
+const schemaVersion = 3
 
 const schema = `
 CREATE TABLE IF NOT EXISTS schema_meta (
@@ -192,6 +192,38 @@ CREATE TABLE IF NOT EXISTS email_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_tokens_user ON email_tokens(user_id);
+
+CREATE TABLE IF NOT EXISTS device_codes (
+    device_hash      BLOB    PRIMARY KEY,
+    user_code        TEXT    NOT NULL UNIQUE,
+    client_id        TEXT    NOT NULL REFERENCES oidc_clients(client_id) ON DELETE CASCADE,
+    scope            TEXT    NOT NULL,
+    status           TEXT    NOT NULL DEFAULT 'pending'
+                             CHECK (status IN ('pending', 'approved', 'denied', 'consumed')),
+    user_id          TEXT    NOT NULL DEFAULT '',
+    created_at       INTEGER NOT NULL,
+    expires_at       INTEGER NOT NULL,
+    interval_seconds INTEGER NOT NULL DEFAULT 5,
+    last_polled_at   INTEGER NOT NULL DEFAULT 0,
+    approved_at      INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_device_codes_expiry ON device_codes(expires_at);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id            TEXT    PRIMARY KEY,
+    user_id       TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,
+    token_prefix  TEXT    NOT NULL,
+    token_hash    BLOB    NOT NULL UNIQUE,
+    scopes        TEXT    NOT NULL,
+    created_at    INTEGER NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    last_used_at  INTEGER NOT NULL DEFAULT 0,
+    revoked_at    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
 `
 
 // Store is a handle to the SQLite database. A single connection is used on
@@ -275,6 +307,10 @@ func (s *Store) migrate(ctx context.Context) error {
 				return fmt.Errorf("store: add users.role: %w", err)
 			}
 		}
+	}
+	// v2 -> v3 only adds tables, which the schema statements above already
+	// created; recorded here so older binaries refuse to open the database.
+	if current < schemaVersion {
 		if _, err := s.db.ExecContext(ctx, `UPDATE schema_meta SET version = ?`, schemaVersion); err != nil {
 			return fmt.Errorf("store: update schema version: %w", err)
 		}

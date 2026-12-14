@@ -17,6 +17,7 @@ type accountView struct {
 	Sessions      int
 	Passkeys      int
 	RefreshTokens int
+	APITokens     int
 }
 
 type sessionRow struct {
@@ -64,9 +65,13 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("count refresh tokens", "error", err)
 	}
+	apiTokens, err := s.st.CountActiveAPITokens(ctx, state.User.ID, now)
+	if err != nil {
+		s.log.Error("count api tokens", "error", err)
+	}
 
 	d := s.baseData(r, "账号")
-	d.Data = accountView{Sessions: active, Passkeys: passkeys, RefreshTokens: tokens}
+	d.Data = accountView{Sessions: active, Passkeys: passkeys, RefreshTokens: tokens, APITokens: apiTokens}
 	s.render(w, r, http.StatusOK, "account", d)
 }
 

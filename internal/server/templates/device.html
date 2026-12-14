@@ -1,0 +1,33 @@
+{{define "content"}}
+<h1 class="ds-title">设备授权</h1>
+{{if .Data.NeedCode}}
+<p class="ds-subtitle">在设备上发起登录后，这里会显示一个 8 位用户码。输入后确认授权。</p>
+<form method="get" action="/device" novalidate>
+  <div class="ds-field">
+    <label class="ds-label" for="user_code">用户码</label>
+    <input class="ds-input" id="user_code" name="user_code" type="text" inputmode="text"
+           autocomplete="one-time-code" spellcheck="false" maxlength="12"
+           placeholder="ABCD-EFGH" value="{{.Data.UserCode}}" required>
+    <p class="ds-hint">不区分大小写，可以省略中间的连字符。</p>
+  </div>
+  <button class="ds-button" type="submit">继续</button>
+</form>
+{{else}}
+<p class="ds-subtitle">{{.Data.ClientName}} 请求登录你的账号（用户码 {{.Data.UserCode}}）。</p>
+<ul class="ds-scope-list">
+  {{range .Data.Scopes}}
+  <li class="ds-scope"><span class="ds-scope__name">{{.Name}}</span><span class="ds-scope__desc">{{.Description}}</span></li>
+  {{end}}
+</ul>
+<form method="post" action="/device/decision">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="user_code" value="{{.Data.UserCode}}">
+  <button class="ds-button" type="submit" name="action" value="allow">允许设备登录</button>
+  <button class="ds-button ds-button--secondary ds-inline-top" type="submit" name="action" value="deny">拒绝</button>
+</form>
+<p class="ds-hint">只在你本人发起的设备登录中确认。授权后该设备会获得与你账号相同的访问权限。</p>
+{{end}}
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account">返回账号</a></li>
+</ul>
+{{end}}

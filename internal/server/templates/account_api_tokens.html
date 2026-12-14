@@ -1,0 +1,63 @@
+{{define "content"}}
+<h1 class="ds-title">API 令牌</h1>
+<p class="ds-subtitle">用于脚本、CLI 或无法使用浏览器登录的设备。令牌只在创建时显示一次。</p>
+
+{{if .Data.NewToken}}
+<div class="ds-notice">
+  <p>新令牌（只显示这一次，请立即保存）：</p>
+  <p class="ds-code">{{.Data.NewToken}}</p>
+</div>
+{{end}}
+
+<form method="post" action="/account/api-tokens" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <div class="ds-field">
+    <label class="ds-label" for="name">名称</label>
+    <input class="ds-input" id="name" name="name" type="text" maxlength="40" placeholder="例如 autopeer CLI">
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="days">有效期（天）</label>
+    <input class="ds-input" id="days" name="days" type="number" min="1" max="365" value="90">
+  </div>
+  <div class="ds-field">
+    <span class="ds-label">权限</span>
+    <label class="ds-inline"><input type="checkbox" name="scopes" value="profile" checked> profile（显示名称）</label>
+    <label class="ds-inline"><input type="checkbox" name="scopes" value="email" checked> email（邮箱与验证状态）</label>
+  </div>
+  <button class="ds-button" type="submit">创建令牌</button>
+</form>
+
+{{if .Data.Tokens}}
+<table class="ds-table ds-inline-top">
+  <thead><tr><th>名称</th><th>前缀</th><th>权限</th><th>创建</th><th>到期</th><th>最近使用</th><th>状态</th><th>操作</th></tr></thead>
+  <tbody>
+    {{range .Data.Tokens}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td class="ds-code-inline">{{.Prefix}}…</td>
+      <td>{{.Scopes}}</td>
+      <td>{{.Created}}</td>
+      <td>{{.Expires}}</td>
+      <td>{{.LastUsed}}</td>
+      <td>{{.Status}}</td>
+      <td>
+        {{if eq .Status "有效"}}
+        <form method="post" action="/account/api-tokens/revoke" class="ds-inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="id" value="{{.ID}}">
+          <button class="ds-link ds-link--button" type="submit">吊销</button>
+        </form>
+        {{else}}-{{end}}
+      </td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="ds-hint">还没有创建 API 令牌。</p>
+{{end}}
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account">返回账号</a></li>
+</ul>
+{{end}}

@@ -413,7 +413,11 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if credential.Authenticator.CloneWarning {
+		// A non-increasing counter can mean a cloned authenticator. It is
+		// audited rather than blocked (synced passkeys legitimately reset it).
 		s.log.Warn("passkey sign counter did not increase", "user_id", user.ID)
+		s.audit(r, store.AuditEvent{Event: store.EventPasskeyAnomaly, Outcome: store.OutcomeFailure,
+			UserID: user.ID, Email: user.Email, Detail: "sign_count did not increase"})
 	}
 	if err := s.st.UpdateWebAuthnUsage(r.Context(), credential.ID,
 		int64(credential.Authenticator.SignCount), int64(flagsFromCredential(credential)), s.now()); err != nil {

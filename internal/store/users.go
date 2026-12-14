@@ -276,7 +276,7 @@ func (s *Store) ListUsers(ctx context.Context, f UserFilter) ([]User, int, error
 		f.Offset = 0
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT `+userColumns+` FROM users WHERE `+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`,
+		`SELECT `+userColumns+` FROM users WHERE `+where+` ORDER BY created_at DESC LIMIT ? OFFSET ?`, //nolint:gosec // G202: where holds constant fragments only
 		append(args, limit, f.Offset)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list users: %w", err)

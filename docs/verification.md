@@ -294,3 +294,80 @@ OIDC_ISSUER=http://127.0.0.1:8080 OIDC_CLIENT_ID=rp_demo \
 OIDC_CLIENT_SECRET=... OIDC_REDIRECT_URI=http://127.0.0.1:9099/callback \
 go run ./examples/rp-minimal
 ```
+
+---
+
+# P2 验证记录（设备授权 / API 令牌 / 密钥轮换 / CLI）
+
+按用户要求，本次**不把时间花在环境不可用的验证上**；`-race`、真机 WebAuthn、真实 SMTP、Playwright 仅标注。
+
+## 1. 静态检查与测试
+
+```console
+$ GOTOOLCHAIN=local go vet ./...
+（无输出）
+
+$ golangci-lint run ./...
+0 issues.
+
+$ GOTOOLCHAIN=local go test ./... -count=1
+ok  authsvc/internal/auth
+ok  authsvc/internal/cli
+ok  authsvc/internal/config
+ok  authsvc/internal/mail
+ok  authsvc/internal/oidc
+ok  authsvc/internal/ratelimit
+ok  authsvc/internal/server
+ok  authsvc/internal/store
+```
+
+- 顶层用例 **149** 个（含子测试 185 个）。
+- 新增测试：设备流（pending / slow_down / 批准 / 拒绝 / 过期 / 一次性消费 / 客户端错误）、API 令牌（创建、使用、内省、吊销、过期、越权吊销）、密钥轮换与退役、CLI（用户/密钥命令、审计、错误路径）、sign_count 异常审计、存储层新表。
+
+覆盖率：
+
+| 包 | 覆盖率 |
+| --- | --- |
+| `internal/auth` | 87.0% |
+| `internal/cli` | 75.7% |
+| `internal/config` | 77.4% |
+| `internal/mail` | 100.0% |
+| `internal/oidc` | 72.0% |
+| `internal/ratelimit` | 73.3% |
+| `internal/server` | 71.6% |
+| `internal/store` | 74.4% |
+| **后端跨包合计（`-coverpkg=./internal/...`）** | **74.0%** |
+
+## 2. 真实进程冒烟（curl + CLI）
+
+环境：`18125` 端口，SQLite `/tmp/p2-smoke`。
+
+| 步骤 | 实际结果 |
+| --- | --- |
+| 发现文档 | 含 `device_authorization_endpoint`、`introspection_endpoint`，`grant_types_supported` 含 device_code |
+| 注册 + CLI 提权 | `authsvcd user promote` 成功，`users.role=admin`，`/admin` 200；CLI 输出与结构化日志分离（日志走 stderr） |
+| 设备授权 | `POST /device_authorization` 返回 `user_code=4JHB-G9K6`、`interval=5`、`expires_in=600` |
+| 轮询 | 首次 `authorization_pending`；立即再轮询 `slow_down` |
+| 用户确认 | `/device?user_code=...` 显示应用名与 scope；确认后“设备授权成功” |
+| 换取令牌 | 等待间隔后 200，返回 access/id/refresh；userinfo 200 |
+| 重放 | 同一 `device_code` 再次换取 → 400 `invalid_grant` |
+| API 令牌 | 页面创建 `asv_...`（47 字符，只显示一次），userinfo 200；内省 `active:true`；吊销后 userinfo 401、内省 `active:false` |
+| 密钥轮换 | `key rotate` 后 JWKS 立即 1→2 把；`key retire` 后立即 2→1；`key list` 显示 active/published/retired |
+| 审计 | `key.rotated`、`key.retired`、`device.approved`、`device.token.issued`、`api_token.created/revoked` 等均落库 |
+
+## 3. 未验证项（按要求标注，不耗时不伪造）
+
+| 项 | 状态 | 原因 |
+| --- | --- | --- |
+| `go test -race` | 未执行 | 环境无 C 编译器（cgo）；Makefile 保留 `-race` 目标 |
+| 真机 WebAuthn | 未验证 | 无 Touch ID/Windows Hello/安全密钥设备；软 authenticator 覆盖协议层与异常计数 |
+| 真实 SMTP | 未验证 | 无邮件通道；LogSender 已冒烟，接口可替换 |
+| Playwright | 未执行 | 无前端构建链；WebAuthn 浏览器交互未自动化，仅做 HTTP 级验证 |
+| 多实例/共享限流 | 未验证 | P2 仍为单实例定位 |
+| iOS/Android 客户端 | 未验证 | 无 Xcode/真机 |
+
+## 4. P2 与设计文档的差异（详见 design.md §16.3）
+
+- 邮件验证令牌 TTL 由 24h 调整为 30m（按 P2 验收标准；可用 `AUTHSVC_VERIFY_TOKEN_TTL` 覆盖）。
+- 签名密钥改为每次 JWKS/签发时从数据库重载，轮换与退役立即生效（不再依赖 30 秒缓存）。
+- schema v3 新增 `device_codes`、`api_tokens` 两张表；v2 库打开时自动创建。

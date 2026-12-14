@@ -28,16 +28,22 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // behind them. Advertising them now would hand clients URLs that 404.
 func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	meta := map[string]any{
-		"issuer":                                s.cfg.Issuer,
-		"jwks_uri":                              s.cfg.Issuer + "/jwks.json",
-		"authorization_endpoint":                s.cfg.Issuer + "/authorize",
-		"token_endpoint":                        s.cfg.Issuer + "/token",
-		"userinfo_endpoint":                     s.cfg.Issuer + "/userinfo",
-		"end_session_endpoint":                  s.cfg.Issuer + "/logout",
-		"prompt_values_supported":               []string{"none", "login", "consent"},
-		"response_types_supported":              []string{"code"},
-		"response_modes_supported":              []string{"query"},
-		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"issuer":                        s.cfg.Issuer,
+		"jwks_uri":                      s.cfg.Issuer + "/jwks.json",
+		"authorization_endpoint":        s.cfg.Issuer + "/authorize",
+		"token_endpoint":                s.cfg.Issuer + "/token",
+		"userinfo_endpoint":             s.cfg.Issuer + "/userinfo",
+		"end_session_endpoint":          s.cfg.Issuer + "/logout",
+		"device_authorization_endpoint": s.cfg.Issuer + "/device_authorization",
+		"introspection_endpoint":        s.cfg.Issuer + "/introspect",
+		"introspection_endpoint_auth_methods_supported": []string{"client_secret_basic", "client_secret_post"},
+		"prompt_values_supported":                       []string{"none", "login", "consent"},
+		"response_types_supported":                      []string{"code"},
+		"response_modes_supported":                      []string{"query"},
+		"grant_types_supported": []string{
+			"authorization_code", "refresh_token",
+			"urn:ietf:params:oauth:grant-type:device_code",
+		},
 		"subject_types_supported":               []string{"public"},
 		"id_token_signing_alg_values_supported": []string{oidc.SigningAlg},
 		"scopes_supported":                      []string{"openid", "profile", "email"},
@@ -53,7 +59,7 @@ func (s *Server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleJWKS(w http.ResponseWriter, r *http.Request) {
-	body := s.keys.JWKS()
+	body := s.currentKeys(r.Context()).JWKS()
 	h := w.Header()
 	h.Set("Content-Type", "application/jwk-set+json")
 	h.Set("Cache-Control", "public, max-age=300")

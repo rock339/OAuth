@@ -651,7 +651,7 @@ P1 范围（OIDC 核心、通行密钥、账户自助、管理后台、API 文�
 | access token | 1 h、不透明 | 改密/停用/重置时全量吊销 |
 | refresh token | 30 天、轮换 | 重用检测吊销 family；改密/停用全量吊销 |
 | ID Token | 1 h（`exp`） | 依赖短期有效 + JWKS 密钥轮换 |
-| 邮箱令牌 | 验证 24 h / 重置 30 min、一次性 | 新令牌签发时旧令牌作废 |
+| 邮箱令牌 | 验证 30 min / 重置 30 min、一次性（P2 按验收标准统一） | 新令牌签发时旧令牌作废 |
 
 ### 15.5 CSP 与前端
 
@@ -673,3 +673,47 @@ P1 已具备真实可用的 OIDC 端点，建议按 §12.1 六步迁移，首个
 | autopeer | public（CLI，设备授权 P2） | openid email | 过渡期可用 P1 的授权码 + 手动粘贴，P2 提供设备授权 |
 
 迁移时注意：旧会话不可迁移，需接受一次重新登录；旧系统令牌必须设定强制失效时间点；用户以邮箱映射，业务库保存 `sub` 而非邮箱。
+
+
+---
+
+## 16. P2 实现补充（设备授权、API 令牌、密钥轮换、管理 CLI）
+
+### 16.1 范围与状态
+
+| P2 验收项 | 状态 | 实现 |
+| --- | --- | --- |
+| WebAuthn 注册/认证 | P1 已交付，P2 补 sign_count 异常审计 | `passkey.go`、事件 `passkey.sign_count_anomaly` |
+| 改密后全部会话与刷新令牌失效 | P1 已交付并测试 | `account.go` + `TestPasswordChangeRevokesOtherSessions` |
+| 邮件令牌一次性、30 分钟过期 | 已统一为 30 min | `VerifyTokenTTL` 默认改为 30m（原 P1 为 24h，见 16.3） |
+| 密钥轮换后旧 kid 仍发布，重叠期后可下线 | 已实现 | `key rotate` / `key retire`，JWKS 立即反映；`TestSigningKeyRotationKeepsOverlap` |
+| 设备授权完成一次 CLI 登录 | 已实现 | `/device_authorization`、`/device`、`/device/decision`、device_code grant |
+
+新增：API 令牌（`asv_` 前缀、哈希存储、scope、过期、吊销）、RFC 7662 内省、管理 CLI、JWKS 即时重载。
+
+### 16.2 关键取舍
+
+| 决策 | 理由 |
+| --- | --- |
+| 设备流用户码 8 位、去混淆字符集、服务端存去连字符形式 | 手工输入友好；DB 唯一约束 + 冲突重试保证不重复 |
+| `slow_down` 将 interval +5s 并持久化 | 符合 RFC 8628；防止轮询放大 |
+| 设备码一次性消费用事务内条件更新 | 并发轮询只会有一次换到令牌 |
+| API 令牌不参与 OIDC，仅作为 Bearer 供 /userinfo 与 /introspect | 语义简单、可即时吊销；避免把长期令牌塞进 OIDC 流程 |
+| 内省仅允许机密客户端 | 资源服务器需注册；公共客户端无法自证身份 |
+| JWKS 每次请求都从 DB 重载密钥 | 轮换/退役立即可见，且保证“签发用的密钥一定在已发布集合中”；单机低频调用，开销可忽略 |
+| 密钥退役只做显式命令，不自动按时间 | 避免误退役仍在有效期内的 token；运维按 runbook 控制 |
+| CLI 直接操作 SQLite，不依赖 HTTP | 断网/服务异常时仍可处置账号与密钥；审计带 cli 标识 |
+| 邮件验证 TTL 由 24h 改为 30m | 设计文档 P2 验收明确“邮件令牌 30 min 过期”；按用户要求以文档为准，取舍见 16.3 |
+
+### 16.3 与现状冲突的处理
+
+1. **邮件令牌 TTL**：P1 的实现与设计文档 §15.4 为验证 24 h、重置 30 min；P2 验收标准要求“邮件令牌一次性、30 min 过期”。本次按 P2 验收执行：两者默认均为 30 min，`docs/api.md` 同步。副作用是验证邮件时效变短，可通过 `AUTHSVC_VERIFY_TOKEN_TTL` 调回。
+2. **密钥缓存策略**：P1 设计曾描述“运行中 30 秒内加载新密钥”。P2 改为每次 JWKS/签发都重载，以消除“签发密钥不在已发布 JWKS”的窗口；CLI 输出与文档已同步，不再依赖 30 秒缓存。
+3. **新增表**：schema 升至 v3（`device_codes`、`api_tokens`）。v2 数据库打开时自动建表并记录版本，无需手工迁移；旧二进制会拒绝打开 v3 数据库。
+
+### 16.4 运维注意
+
+- 设备码默认 10 分钟、轮询间隔 5 秒，可用 `AUTHSVC_DEVICE_CODE_TTL` / `AUTHSVC_DEVICE_POLL_INTERVAL` 调整。
+- API 令牌上限 365 天，建议按用途命名并在用完后吊销。
+- 密钥轮换顺序必须是：`rotate` → 等待 ≥ access token 寿命 → `retire`。反过来会导致旧 token 立即失效。
+- 本环境无法验证：真机 WebAuthn、真实 SMTP、`-race`、Playwright；见 `docs/verification.md`。
