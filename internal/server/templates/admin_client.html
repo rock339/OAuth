@@ -1,0 +1,51 @@
+{{define "content"}}
+<h1 class="ds-title">应用详情</h1>
+<p class="ds-subtitle">{{.Data.Name}}</p>
+
+{{if .Data.NewSecret}}
+<div class="ds-notice">
+  <p>客户端密钥只显示这一次，请立即保存到应用的密钥管理里：</p>
+  <p class="ds-code">{{.Data.NewSecret}}</p>
+</div>
+{{end}}
+
+<dl class="ds-meta">
+  <div><dt>Client ID</dt><dd>{{.Data.ID}}</dd></div>
+  <div><dt>类型</dt><dd>{{.Data.Type}}</dd></div>
+  <div><dt>状态</dt><dd>{{if .Data.Disabled}}已停用{{else}}启用{{end}}</dd></div>
+  <div><dt>创建时间</dt><dd>{{.Data.Created}}</dd></div>
+  <div><dt>密钥</dt><dd>{{if .Data.IsPublic}}不适用{{else if .Data.SecretSet}}已设置{{else}}未设置{{end}}</dd></div>
+</dl>
+
+<h2 class="ds-heading">回调地址</h2>
+<ul class="ds-list">
+  {{range .Data.Redirects}}<li class="ds-code-inline">{{.}}</li>{{else}}<li>未配置</li>{{end}}
+</ul>
+<h2 class="ds-heading">登出后回调</h2>
+<ul class="ds-list">
+  {{range .Data.LogoutURIs}}<li class="ds-code-inline">{{.}}</li>{{else}}<li>未配置</li>{{end}}
+</ul>
+<h2 class="ds-heading">Scope</h2>
+<p class="ds-code-inline">{{range $i, $s := .Data.Scopes}}{{if $i}} {{end}}{{$s}}{{end}}</p>
+
+<div class="ds-actions">
+  {{if not .Data.IsPublic}}
+  <form method="post" action="/admin/clients/{{.Data.ID}}/secret" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button class="ds-button ds-button--secondary" type="submit">轮换客户端密钥</button>
+  </form>
+  {{end}}
+  <form method="post" action="/admin/clients/{{.Data.ID}}/status" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    {{if .Data.Disabled}}
+    <button class="ds-button ds-button--secondary" type="submit" name="action" value="enable">启用应用</button>
+    {{else}}
+    <button class="ds-button ds-button--secondary" type="submit" name="action" value="disable">停用应用</button>
+    {{end}}
+  </form>
+</div>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/admin/clients">返回应用列表</a></li>
+</ul>
+{{end}}

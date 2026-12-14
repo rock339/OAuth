@@ -1,0 +1,44 @@
+{{define "content"}}
+<h1 class="ds-title">账号</h1>
+<p class="ds-subtitle">这里管理你的登录凭据、会话与安全设置。</p>
+
+{{if not .User.Verified}}
+<div class="ds-notice">
+  邮箱尚未验证。验证后才能使用邮件找回等功能。
+  <form method="post" action="/account/verify-email" class="ds-inline">
+    <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+    <button class="ds-link ds-link--button" type="submit">重新发送验证邮件</button>
+  </form>
+</div>
+{{end}}
+
+<dl class="ds-meta">
+  <div><dt>邮箱</dt><dd>{{.User.Email}}{{if .User.Verified}}（已验证）{{else}}（未验证）{{end}}</dd></div>
+  <div><dt>角色</dt><dd>{{.User.Role}}</dd></div>
+  <div><dt>账号创建</dt><dd>{{.User.CreatedAt}}</dd></div>
+  <div><dt>当前会话</dt><dd>{{.Session.ID}}</dd></div>
+  <div><dt>会话到期</dt><dd>{{.Session.AbsoluteExpiresAt}}</dd></div>
+</dl>
+
+<div class="ds-stats">
+  <div class="ds-stat"><span class="ds-stat__value">{{.Data.Sessions}}</span><span class="ds-stat__label">活跃会话</span></div>
+  <div class="ds-stat"><span class="ds-stat__value">{{.Data.Passkeys}}</span><span class="ds-stat__label">通行密钥</span></div>
+  <div class="ds-stat"><span class="ds-stat__value">{{.Data.RefreshTokens}}</span><span class="ds-stat__label">刷新令牌</span></div>
+</div>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account/password">修改密码</a></li>
+  <li><a class="ds-link" href="/account/passkeys">管理通行密钥</a></li>
+  <li><a class="ds-link" href="/account/sessions">登录会话</a></li>
+</ul>
+
+<h2 class="ds-heading">停用账号</h2>
+<p class="ds-hint">停用后所有会话与令牌立即失效，需要管理员才能恢复。</p>
+<form method="post" action="/account/deactivate" class="ds-field">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <label class="ds-label" for="deactivate-password">输入密码确认</label>
+  <input class="ds-input" id="deactivate-password" name="password" type="password"
+         autocomplete="current-password" required>
+  <button class="ds-button ds-button--danger ds-inline-top" type="submit">停用账号</button>
+</form>
+{{end}}

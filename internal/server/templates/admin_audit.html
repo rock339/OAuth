@@ -1,0 +1,37 @@
+{{define "content"}}
+<h1 class="ds-title">审计日志</h1>
+<p class="ds-subtitle">共 {{.Data.Total}} 条记录（最近在前）。</p>
+
+<form method="get" action="/admin/audit" class="ds-search">
+  <div class="ds-field">
+    <label class="ds-label" for="event">事件</label>
+    <input class="ds-input" id="event" name="event" type="text" value="{{.Data.Event}}"
+           placeholder="auth.login.failure">
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="email">邮箱包含</label>
+    <input class="ds-input" id="email" name="email" type="text" value="{{.Data.Email}}">
+  </div>
+  <button class="ds-button ds-button--secondary" type="submit">筛选</button>
+</form>
+
+<table class="ds-table">
+  <thead><tr><th>时间</th><th>事件</th><th>结果</th><th>邮箱</th><th>IP</th><th>详情</th></tr></thead>
+  <tbody>
+    {{range .Data.Rows}}
+    <tr>
+      <td>{{.At}}</td><td>{{.Event}}</td><td>{{.Outcome}}</td>
+      <td>{{.Email}}</td><td>{{.IP}}</td><td class="ds-cell-truncate">{{.Detail}}</td>
+    </tr>
+    {{else}}
+    <tr><td colspan="6">没有匹配记录</td></tr>
+    {{end}}
+  </tbody>
+</table>
+
+<nav class="ds-pager" aria-label="分页">
+  {{if .Data.HasPrev}}<a class="ds-link" href="/admin/audit?event={{.Data.Event | urlquery}}&email={{.Data.Email | urlquery}}&page={{.Data.Page | add -1}}">上一页</a>{{end}}
+  <span class="ds-hint">第 {{.Data.Page}} 页</span>
+  {{if .Data.HasNext}}<a class="ds-link" href="/admin/audit?event={{.Data.Event | urlquery}}&email={{.Data.Email | urlquery}}&page={{.Data.Page | add 1}}">下一页</a>{{end}}
+</nav>
+{{end}}

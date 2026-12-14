@@ -1,0 +1,37 @@
+{{define "content"}}
+<h1 class="ds-title">登录会话</h1>
+<p class="ds-subtitle">共 {{len .Data.Sessions}} 个会话。吊销后该设备需要重新登录。</p>
+
+<table class="ds-table">
+  <thead>
+    <tr><th>创建</th><th>最近活动</th><th>IP</th><th>客户端</th><th>状态</th><th>操作</th></tr>
+  </thead>
+  <tbody>
+    {{range .Data.Sessions}}
+    <tr>
+      <td>{{.Created}}{{if .Current}}<span class="ds-badge">当前</span>{{end}}</td>
+      <td>{{.LastSeen}}</td>
+      <td>{{.IP}}</td>
+      <td class="ds-cell-truncate">{{.UserAgent}}</td>
+      <td>{{if .Active}}有效{{else}}已失效{{end}}</td>
+      <td>
+        <form method="post" action="/account/sessions/revoke" class="ds-inline">
+          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+          <input type="hidden" name="session_id" value="{{.ID}}">
+          <button class="ds-link ds-link--button" type="submit">吊销</button>
+        </form>
+      </td>
+    </tr>
+    {{end}}
+  </tbody>
+</table>
+
+<form method="post" action="/account/sessions/revoke-others" class="ds-inline-top">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <button class="ds-button ds-button--secondary" type="submit">吊销其他所有会话</button>
+</form>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/account">返回账号</a></li>
+</ul>
+{{end}}

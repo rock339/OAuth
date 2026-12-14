@@ -1,0 +1,25 @@
+{{define "content"}}
+<h1 class="ds-title">重置密码</h1>
+<p class="ds-subtitle">设置新密码后，所有旧会话与令牌都会失效。</p>
+
+<form method="post" action="/reset-password" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="token" value="{{.Data.Token}}">
+  <div class="ds-field">
+    <label class="ds-label" for="password">新密码</label>
+    <input class="ds-input" id="password" name="password" type="password"
+           autocomplete="new-password" required aria-describedby="password-hint">
+    <p class="ds-hint" id="password-hint">至少 10 个字符，避免使用常见密码。</p>
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="password_confirm">确认新密码</label>
+    <input class="ds-input" id="password_confirm" name="password_confirm" type="password"
+           autocomplete="new-password" required>
+  </div>
+  <button class="ds-button" type="submit">设置新密码</button>
+</form>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/forgot-password">重新发送重置链接</a></li>
+</ul>
+{{end}}

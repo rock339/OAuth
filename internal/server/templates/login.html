@@ -1,0 +1,33 @@
+{{define "content"}}
+<h1 class="ds-title">登录</h1>
+<p class="ds-subtitle">使用团队账号登录。该账号同时用于 sdwan、autopeer、rss-reader、duebook 与 todo。</p>
+
+<form method="post" action="/login" novalidate>
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  {{if .ReturnTo}}<input type="hidden" name="return_to" value="{{.ReturnTo}}">{{end}}
+  <div class="ds-field">
+    <label class="ds-label" for="email">邮箱</label>
+    <input class="ds-input" id="email" name="email" type="email" autocomplete="username webauthn"
+           inputmode="email" spellcheck="false" required value="{{.Email}}">
+  </div>
+  <div class="ds-field">
+    <label class="ds-label" for="password">密码</label>
+    <input class="ds-input" id="password" name="password" type="password"
+           autocomplete="current-password" required>
+  </div>
+  <button class="ds-button" type="submit">登录</button>
+</form>
+
+<div class="ds-divider" role="separator">或</div>
+
+<button class="ds-button ds-button--secondary" type="button" data-action="passkey-login">
+  使用通行密钥登录
+</button>
+<p class="ds-hint">已在该浏览器/设备注册通行密钥时可用；填写邮箱可缩小到指定账号。</p>
+<div class="ds-alert" id="passkey-error" role="alert" hidden></div>
+
+<ul class="ds-links">
+  <li><a class="ds-link" href="/register">没有账号？注册</a></li>
+  <li><a class="ds-link" href="/forgot-password">忘记密码</a></li>
+</ul>
+{{end}}
