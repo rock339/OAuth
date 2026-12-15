@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"authsvc/internal/auth"
 	"authsvc/internal/store"
 )
 
@@ -60,6 +62,39 @@ func TestPasswordChangeRevokesOtherSessions(t *testing.T) {
 	wantStatus(t, env.clientLogin(t, newClientJar, "change@example.com", "new-flannel-orbit-72"), http.StatusSeeOther, "new password")
 }
 
+func TestPasswordChangeRevokesAPITokens(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	user := env.createUser(t, "change-api@example.com", "flannel-orbit-71", "")
+	wantStatus(t, env.login(t, "change-api@example.com", "flannel-orbit-71"), http.StatusSeeOther, "login")
+
+	raw := "asv_" + strings.Repeat("ab", 32)
+	if _, err := env.st.CreateAPIToken(t.Context(), store.APIToken{
+		UserID:    user.ID,
+		Name:      "deploy",
+		Prefix:    raw[:12],
+		TokenHash: auth.HashToken(raw),
+		Scopes:    "profile email",
+		ExpiresAt: env.clock.Now().Add(time.Hour).Unix(),
+	}, env.clock.Now()); err != nil {
+		t.Fatalf("create api token: %v", err)
+	}
+	authHeader := map[string]string{"Authorization": "Bearer " + raw}
+	wantStatus(t, env.request(t, http.MethodGet, "/userinfo", nil, authHeader),
+		http.StatusOK, "api token before change")
+
+	csrf := env.csrfFrom(t, "/account/password")
+	res := env.post(t, "/account/password", url.Values{
+		"csrf_token":           {csrf},
+		"current_password":     {"flannel-orbit-71"},
+		"new_password":         {"new-flannel-orbit-72"},
+		"new_password_confirm": {"new-flannel-orbit-72"},
+	})
+	wantStatus(t, res, http.StatusSeeOther, "change password")
+	wantStatus(t, env.request(t, http.MethodGet, "/userinfo", nil, authHeader),
+		http.StatusUnauthorized, "api token after change")
+}
+
 func TestPasswordResetFlow(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t, nil)
@@ -109,6 +144,47 @@ func TestPasswordResetFlow(t *testing.T) {
 		"password":         {"another-flannel-74"},
 		"password_confirm": {"another-flannel-74"},
 	}), http.StatusBadRequest, "reused reset token")
+}
+
+func TestPasswordResetRejectsEmailDerivedPasswordsWithoutBurningToken(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	const email = "reset-policy@example.com"
+	env.createUser(t, email, "flannel-orbit-71", "")
+
+	forgotCSRF := env.csrfFrom(t, "/forgot-password")
+	wantStatus(t, env.post(t, "/forgot-password", url.Values{
+		"csrf_token": {forgotCSRF}, "email": {email},
+	}), http.StatusOK, "forgot")
+	token := env.mail.tokenFromLast(t)
+	if token == "" {
+		t.Fatal("no reset token")
+	}
+	page := env.get(t, "/reset-password?token="+url.QueryEscape(token))
+	resetCSRF := csrfToken(t, page.body)
+
+	for _, weak := range []string{email, "reset-policy"} {
+		res := env.post(t, "/reset-password", url.Values{
+			"csrf_token":       {resetCSRF},
+			"token":            {token},
+			"password":         {weak},
+			"password_confirm": {weak},
+		})
+		wantStatus(t, res, http.StatusBadRequest, "email-derived password")
+		if !strings.Contains(res.body, "密码不能与邮箱") {
+			t.Fatalf("expected email policy error for %q: %.300s", weak, res.body)
+		}
+	}
+
+	valid := "reset-flannel-76"
+	wantStatus(t, env.post(t, "/reset-password", url.Values{
+		"csrf_token":       {resetCSRF},
+		"token":            {token},
+		"password":         {valid},
+		"password_confirm": {valid},
+	}), http.StatusOK, "reset after rejected passwords")
+	fresh := newClient(t, env.ts)
+	wantStatus(t, env.clientLogin(t, fresh, email, valid), http.StatusSeeOther, "login with reset password")
 }
 
 func TestSessionRevokeOthers(t *testing.T) {

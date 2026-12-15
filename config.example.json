@@ -23,6 +23,7 @@
   "login_ip_capacity": 20,
   "login_account_capacity": 10,
   "register_ip_capacity": 5,
+  "token_ip_capacity": 60,
   "rate_limit_window": "15m",
   "account_lock_threshold": 10,
   "account_lock_duration": "15m",
@@ -32,5 +33,6 @@
   "admin_emails": [],
   "mfa_issuer": "authsvc",
   "metrics_enabled": true,
+  "metrics_token": "",
   "audit_retention": "2160h"
 }

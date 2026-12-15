@@ -53,6 +53,7 @@ type Config struct {
 
 	MFAIssuer      string
 	MetricsEnabled bool
+	MetricsToken   string
 	AuditRetention time.Duration
 
 	Argon2 auth.Params
@@ -60,6 +61,7 @@ type Config struct {
 	LoginIPCapacity      int
 	LoginAccountCapacity int
 	RegisterIPCapacity   int
+	TokenIPCapacity      int
 	RateLimitWindow      time.Duration
 	AccountLockThreshold int
 	AccountLockDuration  time.Duration
@@ -93,6 +95,7 @@ type fileConfig struct {
 	AdminEmails          []string `json:"admin_emails"`
 	MFAIssuer            *string  `json:"mfa_issuer"`
 	MetricsEnabled       *bool    `json:"metrics_enabled"`
+	MetricsToken         *string  `json:"metrics_token"`
 	AuditRetention       *string  `json:"audit_retention"`
 	Argon2MemoryKiB      *uint32  `json:"argon2_memory_kib"`
 	Argon2Iterations     *uint32  `json:"argon2_iterations"`
@@ -100,6 +103,7 @@ type fileConfig struct {
 	LoginIPCapacity      *int     `json:"login_ip_capacity"`
 	LoginAccountCapacity *int     `json:"login_account_capacity"`
 	RegisterIPCapacity   *int     `json:"register_ip_capacity"`
+	TokenIPCapacity      *int     `json:"token_ip_capacity"`
 	RateLimitWindow      *string  `json:"rate_limit_window"`
 	AccountLockThreshold *int     `json:"account_lock_threshold"`
 	AccountLockDuration  *string  `json:"account_lock_duration"`
@@ -131,6 +135,7 @@ func Defaults() Config {
 		LoginIPCapacity:      20,
 		LoginAccountCapacity: 10,
 		RegisterIPCapacity:   5,
+		TokenIPCapacity:      60,
 		RateLimitWindow:      15 * time.Minute,
 		AccountLockThreshold: 10,
 		AccountLockDuration:  15 * time.Minute,
@@ -240,6 +245,9 @@ func applyFile(cfg *Config, path string) error {
 	if f.MetricsEnabled != nil {
 		cfg.MetricsEnabled = *f.MetricsEnabled
 	}
+	if f.MetricsToken != nil {
+		cfg.MetricsToken = *f.MetricsToken
+	}
 	if err := setDuration(f.AuditRetention, &cfg.AuditRetention, "audit_retention"); err != nil {
 		return err
 	}
@@ -266,6 +274,9 @@ func applyFile(cfg *Config, path string) error {
 	}
 	if f.RegisterIPCapacity != nil {
 		cfg.RegisterIPCapacity = *f.RegisterIPCapacity
+	}
+	if f.TokenIPCapacity != nil {
+		cfg.TokenIPCapacity = *f.TokenIPCapacity
 	}
 	if f.AccountLockThreshold != nil {
 		cfg.AccountLockThreshold = *f.AccountLockThreshold
@@ -316,6 +327,7 @@ func applyEnv(cfg *Config) error {
 	str("AUTHSVC_ISSUER", &cfg.Issuer)
 	str("AUTHSVC_LOG_LEVEL", &cfg.LogLevel)
 	str("AUTHSVC_DB", &cfg.DatabasePath)
+	str("AUTHSVC_METRICS_TOKEN", &cfg.MetricsToken)
 	boolean("AUTHSVC_COOKIE_SECURE", &cfg.CookieSecure)
 	boolean("AUTHSVC_TRUST_PROXY", &cfg.TrustProxy)
 
@@ -360,6 +372,7 @@ func applyEnv(cfg *Config) error {
 		{"AUTHSVC_LOGIN_IP_LIMIT", &cfg.LoginIPCapacity},
 		{"AUTHSVC_LOGIN_ACCOUNT_LIMIT", &cfg.LoginAccountCapacity},
 		{"AUTHSVC_REGISTER_IP_LIMIT", &cfg.RegisterIPCapacity},
+		{"AUTHSVC_TOKEN_IP_LIMIT", &cfg.TokenIPCapacity},
 		{"AUTHSVC_ACCOUNT_LOCK_THRESHOLD", &cfg.AccountLockThreshold},
 	} {
 		if err := integer(item.key, item.dst); err != nil {
@@ -522,6 +535,9 @@ func (c Config) Warnings() []string {
 	}
 	if c.TrustProxy {
 		out = append(out, "trust_proxy=true: X-Forwarded-For is trusted for rate limiting; only enable behind a proxy that overwrites the header")
+	}
+	if c.TokenIPCapacity <= 0 {
+		out = append(out, "token_ip_capacity=0: /token and /introspect are not rate limited; set AUTHSVC_TOKEN_IP_LIMIT to throttle per-IP client traffic")
 	}
 	return out
 }

@@ -110,6 +110,21 @@ func (s *Store) RevokeAPIToken(ctx context.Context, userID, id string, now time.
 	return requireOneRow(res, "revoke api token")
 }
 
+// RevokeAPITokensForUser revokes every live token owned by userID.
+func (s *Store) RevokeAPITokensForUser(ctx context.Context, userID string, now time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at = 0`,
+		unix(now), userID)
+	if err != nil {
+		return 0, fmt.Errorf("store: revoke user api tokens: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("store: revoke user api tokens rows: %w", err)
+	}
+	return n, nil
+}
+
 // TouchAPIToken records last usage (throttled by the caller if needed).
 func (s *Store) TouchAPIToken(ctx context.Context, id string, now time.Time) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at = ? WHERE id = ?`, unix(now), id)

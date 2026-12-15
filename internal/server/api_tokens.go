@@ -3,7 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,7 +94,7 @@ func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 	requested := r.PostForm["scopes"]
 	scopes := make([]string, 0, 2)
 	for _, candidate := range []string{scopeProfile, scopeEmail} {
-		if contains(requested, candidate) {
+		if slices.Contains(requested, candidate) {
 			scopes = append(scopes, candidate)
 		}
 	}
@@ -103,7 +103,13 @@ func (s *Server) handleAPITokenCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw := "asv_" + mustToken(s)
+	random, err := auth.NewToken(auth.TokenBytes)
+	if err != nil {
+		s.log.Error("generate api token", "error", err)
+		s.renderAPITokens(w, r, state, http.StatusInternalServerError, "", msgInternal)
+		return
+	}
+	raw := "asv_" + random
 	now := s.now()
 	token, err := s.st.CreateAPIToken(r.Context(), store.APIToken{
 		UserID:    state.User.ID,
@@ -150,15 +156,4 @@ func (s *Server) handleAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, store.AuditEvent{Event: store.EventAPITokenRevoke, Outcome: store.OutcomeSuccess,
 		UserID: state.User.ID, Email: state.User.Email, Detail: id})
 	http.Redirect(w, r, "/account/api-tokens", http.StatusSeeOther)
-}
-
-// mustToken returns a random token or panics; used only where a CSPRNG failure
-// means the process cannot safely continue.
-func mustToken(s *Server) string {
-	token, err := auth.NewToken(auth.TokenBytes)
-	if err != nil {
-		s.log.Error("generate token", "error", err)
-		return strconv.FormatInt(s.now().UnixNano(), 36)
-	}
-	return token
 }

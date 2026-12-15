@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"authsvc/internal/auth"
 	"authsvc/internal/oidc"
@@ -22,6 +24,10 @@ const (
 	scopeEmail   = "email"
 	scopeOffline = "offline_access"
 )
+
+// refreshReuseGrace tolerates a second refresh request racing the first one.
+// Replays after this window still revoke the whole rotation family.
+const refreshReuseGrace = 5 * time.Second
 
 // authorizeParams is the parsed /authorize request, shared with the consent
 // form (which round-trips the same values as hidden fields).
@@ -69,6 +75,8 @@ func (p authorizeParams) fields() []formField {
 		{"nonce", p.Nonce},
 		{"code_challenge", p.CodeChallenge},
 		{"code_challenge_method", p.CodeChallengeMethod},
+		{"prompt", p.Prompt},
+		{"login_hint", p.LoginHint},
 	}
 }
 
@@ -82,6 +90,8 @@ func (p authorizeParams) query() url.Values {
 		"nonce":                 {p.Nonce},
 		"code_challenge":        {p.CodeChallenge},
 		"code_challenge_method": {p.CodeChallengeMethod},
+		"prompt":                {p.Prompt},
+		"login_hint":            {p.LoginHint},
 	}
 }
 
@@ -289,7 +299,25 @@ func (s *Server) issueCodeAndRedirect(w http.ResponseWriter, r *http.Request, cl
 
 // ----- token endpoint -----
 
+// limitTokenIP throttles per-IP traffic on the OAuth token and introspection
+// endpoints. They have no browser session and are prime brute-force targets
+// (client secrets, refresh tokens), so they get their own bucket.
+func (s *Server) limitTokenIP(w http.ResponseWriter, r *http.Request) bool {
+	if ok, wait := s.tokenIP.Allow("ip:" + s.clientIP(r)); !ok {
+		s.metrics.Inc("rate_limit_total", "scope", "token_ip")
+		if sec := int(wait.Seconds()); sec >= 1 {
+			w.Header().Set("Retry-After", strconv.Itoa(sec))
+		}
+		oauthErrorJSON(w, http.StatusTooManyRequests, "slow_down", "请求过于频繁，请稍后再试")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
+	if !s.limitTokenIP(w, r) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		oauthErrorJSON(w, http.StatusBadRequest, "invalid_request", "请求体无法解析")
 		return
@@ -459,14 +487,20 @@ func (s *Server) grantRefreshToken(w http.ResponseWriter, r *http.Request, clien
 		oauthErrorJSON(w, http.StatusInternalServerError, "server_error", msgInternal)
 		return
 	}
-	if current.RotatedAt != 0 {
-		// A rotated token coming back is a replay: revoke the family.
-		s.detectRefreshReuse(r, current, client)
+	if current.RevokedAt != 0 {
+		// Revoked by logout/password change/disable: reject without claiming a leak.
 		oauthErrorJSON(w, http.StatusBadRequest, "invalid_grant", "刷新令牌已失效")
 		return
 	}
-	if current.RevokedAt != 0 {
-		// Revoked by logout/password change/disable: reject without claiming a leak.
+	if current.RotatedAt != 0 {
+		// Clients sometimes fire two refreshes concurrently. A replay within the
+		// short grace window is treated as that benign race: reject this request
+		// but do not burn the freshly rotated family. Older replays are reuse.
+		if now.Unix()-current.RotatedAt <= int64(refreshReuseGrace/time.Second) {
+			oauthErrorJSON(w, http.StatusBadRequest, "invalid_grant", "刷新令牌正在轮换，请重试")
+			return
+		}
+		s.detectRefreshReuse(r, current, client)
 		oauthErrorJSON(w, http.StatusBadRequest, "invalid_grant", "刷新令牌已失效")
 		return
 	}
@@ -503,7 +537,14 @@ func (s *Server) grantRefreshToken(w http.ResponseWriter, r *http.Request, clien
 	}
 	if err := s.st.RotateRefreshToken(r.Context(), current.TokenHash, next, now); err != nil {
 		if errors.Is(err, store.ErrAlreadyUsed) {
-			s.detectRefreshReuse(r, current, client)
+			// Another request won the rotation race. If it happened inside the
+			// grace window, skip reuse detection and keep the family alive.
+			latest, readErr := s.st.RefreshTokenByHash(r.Context(), current.TokenHash)
+			benignRace := readErr == nil && latest.RevokedAt == 0 && latest.RotatedAt != 0 &&
+				now.Unix()-latest.RotatedAt <= int64(refreshReuseGrace/time.Second)
+			if !benignRace {
+				s.detectRefreshReuse(r, current, client)
+			}
 		}
 		oauthErrorJSON(w, http.StatusBadRequest, "invalid_grant", "刷新令牌不可用")
 		return

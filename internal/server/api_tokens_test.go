@@ -170,6 +170,49 @@ func TestIntrospectAccessTokenAndPermissions(t *testing.T) {
 	}
 }
 
+// TestIntrospectRejectsForeignClientToken proves an introspection client can
+// only query tokens it issued: a token minted for another client reads inactive
+// (A2).
+func TestIntrospectRejectsForeignClientToken(t *testing.T) {
+	t.Parallel()
+	env := apiTokenEnv(t)
+	service := env.createClient(t, store.Client{
+		ClientID: "rp_introspect2", Name: "introspect2", Type: store.ClientTypeConfidential,
+		AllowedScopes: []string{"openid"},
+	}, "introspect-secret")
+	other := env.createClient(t, store.Client{
+		ClientID: "rp_other2", Name: "other2", Type: store.ClientTypeConfidential,
+		AllowedScopes: []string{"openid"},
+	}, "other-secret")
+
+	userID := mustUserID(t, env)
+	raw := "foreign-client-token"
+	if err := env.st.CreateAccessToken(t.Context(), store.AccessToken{
+		TokenHash: auth.HashToken(raw),
+		UserID:    userID,
+		ClientID:  "rp_other2",
+		Scope:     "openid",
+		CreatedAt: env.clock.Now().Unix(),
+		ExpiresAt: env.clock.Now().Add(time.Hour).Unix(),
+	}); err != nil {
+		t.Fatalf("create access token: %v", err)
+	}
+
+	// The owning client sees it active; the foreign client does not.
+	foreign := env.request(t, http.MethodPost, "/introspect", url.Values{"token": {raw}},
+		basicAuth(service.ClientID, "introspect-secret"))
+	wantStatus(t, foreign, http.StatusOK, "foreign introspection")
+	if mustJSON[map[string]any](t, foreign.body)["active"] != false {
+		t.Fatal("foreign client must not introspect a token it did not issue")
+	}
+	own := env.request(t, http.MethodPost, "/introspect", url.Values{"token": {raw}},
+		basicAuth(other.ClientID, "other-secret"))
+	wantStatus(t, own, http.StatusOK, "owning introspection")
+	if mustJSON[map[string]any](t, own.body)["active"] != true {
+		t.Fatal("owning client must introspect its token")
+	}
+}
+
 func TestAPITokenRevokeOtherUser(t *testing.T) {
 	t.Parallel()
 	env := apiTokenEnv(t)

@@ -236,6 +236,20 @@ func (s *Server) handleMFABegin(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusForbidden, msgCSRF)
 		return
 	}
+	// Replacing an active factor is a sensitive operation: require the account
+	// password (same bar as disable) so a hijacked session cannot swap it out.
+	existing, err := s.st.MFASecretByUser(r.Context(), state.User.ID)
+	if err == nil && existing.Enabled() {
+		password := r.PostFormValue("password")
+		if valid, _, verifyErr := auth.Verify(password, state.User.PasswordHash, s.argon); verifyErr != nil || !valid {
+			s.renderMFASettings(w, r, state, http.StatusUnauthorized, "密码不正确，未重置两步验证。", nil)
+			return
+		}
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Error("read mfa secret", "error", err)
+		s.renderError(w, r, http.StatusInternalServerError, msgInternal)
+		return
+	}
 	secret, err := totp.GenerateSecret()
 	if err != nil {
 		s.log.Error("generate totp secret", "error", err)

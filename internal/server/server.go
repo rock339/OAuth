@@ -36,25 +36,29 @@ var staticFS embed.FS
 // Server serves the browser flows, the OIDC provider endpoints, the admin
 // console and the JSON API.
 type Server struct {
-	cfg        config.Config
-	st         *store.Store
-	log        *slog.Logger
-	pages      map[string]*template.Template
-	assets     fs.FS
-	keys       *oidc.KeySet
-	keysMu     sync.RWMutex
-	wa         *webauthn.WebAuthn
-	mail       mail.Sender
-	metrics    *metrics.Registry
-	argon      auth.Params
-	dummyHash  string
-	secret     []byte
-	origin     string
-	loginIP    *ratelimit.Limiter
-	loginEmail *ratelimit.Limiter
-	registerIP *ratelimit.Limiter
-	now        func() time.Time
-	handler    http.Handler
+	cfg          config.Config
+	st           *store.Store
+	log          *slog.Logger
+	pages        map[string]*template.Template
+	assets       fs.FS
+	keys         *oidc.KeySet
+	keysMu       sync.RWMutex
+	keysCache    *cachedKeys
+	discovery    []byte
+	wa           *webauthn.WebAuthn
+	mail         mail.Sender
+	mailProvided bool
+	metrics      *metrics.Registry
+	argon        auth.Params
+	dummyHash    string
+	secret       []byte
+	origin       string
+	loginIP      *ratelimit.Limiter
+	loginEmail   *ratelimit.Limiter
+	registerIP   *ratelimit.Limiter
+	tokenIP      *ratelimit.Limiter
+	now          func() time.Time
+	handler      http.Handler
 }
 
 // Option customises the server, mainly for tests.
@@ -76,6 +80,7 @@ func WithEmailSender(sender mail.Sender) Option {
 	return func(s *Server) {
 		if sender != nil {
 			s.mail = sender
+			s.mailProvided = true
 		}
 	}
 }
@@ -105,6 +110,7 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.L
 		return nil, fmt.Errorf("server: parse issuer: %w", err)
 	}
 	s.origin = issuer.Scheme + "://" + issuer.Host
+	s.discovery = buildDiscoveryJSON(cfg.Issuer)
 
 	if len(cfg.SessionSecret) > 0 {
 		s.secret = cfg.SessionSecret
@@ -117,6 +123,11 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.L
 	}
 	if s.mail == nil {
 		s.mail = mail.NewLogSender(logger)
+	}
+	if cfg.Env == config.EnvProduction && !s.mailProvided {
+		logger.Warn("production instance has no real mail transport; " +
+			"password reset and email verification links will be written to the structured log. " +
+			"Pass WithEmailSender to deliver mail.")
 	}
 
 	s.pages, err = loadTemplates()
@@ -158,9 +169,11 @@ func New(ctx context.Context, cfg config.Config, st *store.Store, logger *slog.L
 	s.loginIP = ratelimit.New(cfg.LoginIPCapacity, cfg.RateLimitWindow)
 	s.loginEmail = ratelimit.New(cfg.LoginAccountCapacity, cfg.RateLimitWindow)
 	s.registerIP = ratelimit.New(cfg.RegisterIPCapacity, cfg.RateLimitWindow)
+	s.tokenIP = ratelimit.New(cfg.TokenIPCapacity, cfg.RateLimitWindow)
 	s.loginIP.SetClock(s.now)
 	s.loginEmail.SetClock(s.now)
 	s.registerIP.SetClock(s.now)
+	s.tokenIP.SetClock(s.now)
 
 	s.handler = s.buildHandler()
 	return s, nil
@@ -176,24 +189,51 @@ func (s *Server) ActiveKID() string {
 	return s.keys.ActiveKID()
 }
 
-// currentKeys reloads the key set from the database so that a rotation or
-// retirement performed through the CLI is reflected immediately, and so that
-// the key used for signing is always part of the published JWKS.
-func (s *Server) currentKeys(ctx context.Context) *oidc.KeySet {
-	return s.reloadKeys(ctx)
+// keysCacheTTL bounds how often the signing key set is re-read from the
+// database. A rotation or retirement performed through the CLI takes effect
+// within one TTL, while hot paths such as /jwks.json and token signing reuse
+// the in-memory keys instead of decrypting and parsing the private key on every
+// request.
+const keysCacheTTL = 1 * time.Second
+
+type cachedKeys struct {
+	keys   *oidc.KeySet
+	loaded time.Time
 }
 
-// reloadKeys re-reads signing keys from the database. Used by /jwks.json and
-// after key rotation/retirement.
+// currentKeys returns the signing key set, refreshing it from the database at
+// most once per keysCacheTTL. The cache makes rotation visible within a bounded
+// delay while keeping per-request cost to an in-memory read.
+func (s *Server) currentKeys(ctx context.Context) *oidc.KeySet {
+	s.keysMu.Lock()
+	defer s.keysMu.Unlock()
+	if c := s.keysCache; c != nil && s.now().Sub(c.loaded) < keysCacheTTL {
+		return c.keys
+	}
+	return s.fetchKeysLocked(ctx)
+}
+
+// reloadKeys re-reads signing keys from the database immediately, bypassing the
+// TTL cache. Used after key rotation/retirement and by tests.
 func (s *Server) reloadKeys(ctx context.Context) *oidc.KeySet {
 	s.keysMu.Lock()
 	defer s.keysMu.Unlock()
+	return s.fetchKeysLocked(ctx)
+}
+
+// fetchKeysLocked updates both the active key set and the TTL cache. Callers
+// must hold keysMu.
+func (s *Server) fetchKeysLocked(ctx context.Context) *oidc.KeySet {
 	keys, err := oidc.Ensure(ctx, s.st, s.cfg.KeyEncryptionKey, s.now())
 	if err != nil {
 		s.log.Error("reload signing keys", "error", err)
+		if c := s.keysCache; c != nil {
+			return c.keys
+		}
 		return s.keys
 	}
 	s.keys = keys
+	s.keysCache = &cachedKeys{keys: keys, loaded: s.now()}
 	return keys
 }
 
@@ -451,12 +491,16 @@ func formatUnixLocal(sec int64) string {
 }
 
 // safeReturnTo only accepts local absolute paths: "//evil.example" and
-// "https://evil.example" are rejected (open-redirect defence).
+// "https://evil.example" are rejected (open-redirect defence). Backslashes are
+// also rejected because browsers normalize "/\evil.example" into a
+// protocol-relative URL for another host.
 func safeReturnTo(value string) string {
 	if value == "" || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") {
 		return ""
 	}
-	if strings.ContainsAny(value, "\r\n") {
+	if strings.ContainsRune(value, '\\') || strings.ContainsFunc(value, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	}) {
 		return ""
 	}
 	return value

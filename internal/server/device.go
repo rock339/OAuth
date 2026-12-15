@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"authsvc/internal/auth"
@@ -73,6 +74,10 @@ type deviceAuthorizationResponse struct {
 }
 
 func (s *Server) handleDeviceAuthorization(w http.ResponseWriter, r *http.Request) {
+	// Unauthenticated besides client credentials; share the token IP bucket.
+	if !s.limitTokenIP(w, r) {
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		oauthErrorJSON(w, http.StatusBadRequest, "invalid_request", "请求体无法解析")
 		return
@@ -147,7 +152,7 @@ func (s *Server) handleDeviceAuthorization(w http.ResponseWriter, r *http.Reques
 func defaultDeviceScope(client store.Client) string {
 	scopes := []string{scopeOpenID}
 	for _, optional := range []string{scopeProfile, scopeEmail} {
-		if contains(client.AllowedScopes, optional) {
+		if slices.Contains(client.AllowedScopes, optional) {
 			scopes = append(scopes, optional)
 		}
 	}

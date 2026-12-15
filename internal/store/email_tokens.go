@@ -44,6 +44,30 @@ func (s *Store) CreateEmailToken(ctx context.Context, t EmailToken, now time.Tim
 	return nil
 }
 
+// ValidEmailTokenUser returns the user ID of an unconsumed, unexpired token.
+// It does not burn the token, allowing callers to validate the requested new
+// password before the single-use token is consumed.
+func (s *Store) ValidEmailTokenUser(ctx context.Context, hash []byte, purpose string, now time.Time) (string, error) {
+	var userID string
+	var usedAt, expiresAt int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT user_id, expires_at, used_at FROM email_tokens WHERE token_hash = ? AND purpose = ?`,
+		hash, purpose).Scan(&userID, &expiresAt, &usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read email token: %w", err)
+	}
+	if usedAt != 0 {
+		return "", ErrAlreadyUsed
+	}
+	if expiresAt <= unix(now) {
+		return "", ErrNotFound
+	}
+	return userID, nil
+}
+
 // ConsumeEmailToken burns a token of the expected purpose.
 func (s *Store) ConsumeEmailToken(ctx context.Context, hash []byte, purpose string, now time.Time) (EmailToken, error) {
 	tx, err := s.db.BeginTx(ctx, nil)

@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -97,6 +98,32 @@ func TestResetReturnsTokens(t *testing.T) {
 	l.Reset("acct:a@b.c")
 	if ok, _ := l.Allow("acct:a@b.c"); !ok {
 		t.Fatal("reset should restore a full bucket")
+	}
+}
+
+func TestPartiallyConsumedIdleBucketsArePruned(t *testing.T) {
+	t.Parallel()
+
+	l, clock := newLimiter(t, 20, time.Minute)
+	for i := 0; i < 200; i++ {
+		key := fmt.Sprintf("ip:198.51.100.%d", i)
+		if ok, _ := l.Allow(key); !ok {
+			t.Fatalf("first request for %s should pass", key)
+		}
+	}
+	if got := l.Len(); got != 200 {
+		t.Fatalf("tracked buckets = %d, want 200", got)
+	}
+
+	// Two full windows exceed the prune idle threshold. Buckets are still only
+	// partially consumed, so the old pruning condition retained them forever.
+	clock.Advance(3 * time.Minute)
+	l.mu.Lock()
+	l.ops = 1023 // force the next Allow to run periodic pruning
+	l.mu.Unlock()
+	l.Allow("prune-trigger")
+	if got := l.Len(); got != 1 {
+		t.Fatalf("tracked buckets after pruning = %d, want only the active trigger key", got)
 	}
 }
 

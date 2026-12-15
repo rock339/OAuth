@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"authsvc/internal/config"
 	"authsvc/internal/oidc"
 	"authsvc/internal/store"
 )
@@ -176,6 +177,28 @@ func TestDeviceAuthorizationClientErrors(t *testing.T) {
 
 	unknownCode := env.pollDevice(t, client.ClientID, deviceClientSecret, "not-a-code")
 	wantStatus(t, unknownCode, http.StatusBadRequest, "unknown device code")
+}
+
+func TestDeviceAuthorizationRateLimited(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, func(c *config.Config) { c.TokenIPCapacity = 1 })
+	client := env.createClient(t, store.Client{
+		ClientID:      "rp_cli",
+		Name:          "autopeer CLI",
+		Type:          store.ClientTypeConfidential,
+		AllowedScopes: []string{"openid"},
+	}, deviceClientSecret)
+
+	form := url.Values{"scope": {"openid"}}
+	first := env.request(t, http.MethodPost, "/device_authorization", form,
+		basicAuth(client.ClientID, deviceClientSecret))
+	wantStatus(t, first, http.StatusOK, "first device authorization")
+	second := env.request(t, http.MethodPost, "/device_authorization", form,
+		basicAuth(client.ClientID, deviceClientSecret))
+	wantStatus(t, second, http.StatusTooManyRequests, "second device authorization")
+	if !strings.Contains(second.body, "slow_down") {
+		t.Fatalf("body = %s", second.body)
+	}
 }
 
 func TestDevicePageRequiresLogin(t *testing.T) {

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -17,6 +18,25 @@ var (
 	totpSecretPattern = regexp.MustCompile(`<p class="ds-code">([A-Z2-7]{32})</p>`)
 	recoveryPattern   = regexp.MustCompile(`<li class="ds-code-inline">([0-9A-Z]{4}-[0-9A-Z]{4})</li>`)
 )
+
+func TestLoginFailsClosedWhenMFAStorageIsUnavailable(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	user := env.createUser(t, "mfa-db-error@example.com", "flannel-orbit-71", "")
+	if err := env.st.UpsertMFASecret(context.Background(), user.ID, "JBSWY3DPEHPK3PXP", env.clock.Now()); err != nil {
+		t.Fatalf("upsert mfa secret: %v", err)
+	}
+	if err := env.st.EnableMFA(context.Background(), user.ID, env.clock.Now()); err != nil {
+		t.Fatalf("enable mfa: %v", err)
+	}
+	if _, err := env.st.DB().ExecContext(context.Background(), "DROP TABLE mfa_totp"); err != nil {
+		t.Fatalf("drop mfa table: %v", err)
+	}
+
+	res := env.login(t, "mfa-db-error@example.com", "flannel-orbit-71")
+	wantStatus(t, res, http.StatusInternalServerError, "login with broken MFA storage")
+	wantStatus(t, env.get(t, "/api/me"), http.StatusUnauthorized, "session must not be created")
+}
 
 func TestMFAEnrollmentAndLogin(t *testing.T) {
 	t.Parallel()
@@ -153,6 +173,46 @@ func TestMFADisableRequiresPassword(t *testing.T) {
 	}
 }
 
+func TestMFARebindRequiresPassword(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	user := env.createUser(t, "rebind-mfa@example.com", "flannel-orbit-71", "")
+	wantStatus(t, env.login(t, "rebind-mfa@example.com", "flannel-orbit-71"), http.StatusSeeOther, "login")
+
+	secret, err := totp.GenerateSecret()
+	if err != nil {
+		t.Fatalf("secret: %v", err)
+	}
+	if err := env.st.UpsertMFASecret(t.Context(), user.ID, secret, env.clock.Now()); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := env.st.EnableMFA(t.Context(), user.ID, env.clock.Now()); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+
+	csrf := env.csrfFrom(t, "/account/mfa")
+	missing := env.post(t, "/account/mfa/begin", url.Values{"csrf_token": {csrf}})
+	wantStatus(t, missing, http.StatusUnauthorized, "rebind without password")
+
+	csrf = env.csrfFrom(t, "/account/mfa")
+	wrong := env.post(t, "/account/mfa/begin", url.Values{
+		"csrf_token": {csrf}, "password": {"wrong-password"},
+	})
+	wantStatus(t, wrong, http.StatusUnauthorized, "rebind with wrong password")
+	if current, err := env.st.MFASecretByUser(t.Context(), user.ID); err != nil || !current.Enabled() || current.Secret != secret {
+		t.Fatalf("secret changed without password: %+v err=%v", current, err)
+	}
+
+	csrf = env.csrfFrom(t, "/account/mfa")
+	ok := env.post(t, "/account/mfa/begin", url.Values{
+		"csrf_token": {csrf}, "password": {"flannel-orbit-71"},
+	})
+	wantStatus(t, ok, http.StatusSeeOther, "rebind with password")
+	if current, err := env.st.MFASecretByUser(t.Context(), user.ID); err != nil || current.Enabled() || current.Secret == secret {
+		t.Fatalf("expected new pending secret: enabled=%v err=%v", current.Enabled(), err)
+	}
+}
+
 func TestMFAExpiredChallenge(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t, nil)
@@ -202,4 +262,18 @@ func TestMetricsCanBeDisabled(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t, func(c *config.Config) { c.MetricsEnabled = false })
 	wantStatus(t, env.get(t, "/metrics"), http.StatusNotFound, "disabled metrics")
+}
+
+// TestMetricsRequiresTokenWhenConfigured proves /metrics honours an optional
+// bearer token so it can be exposed without leaking counters (A3).
+func TestMetricsRequiresTokenWhenConfigured(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, func(c *config.Config) { c.MetricsToken = "prom-secret" })
+
+	wantStatus(t, env.get(t, "/metrics"), http.StatusUnauthorized, "metrics without token")
+	wantStatus(t, env.request(t, http.MethodGet, "/metrics", nil,
+		map[string]string{"Authorization": "Bearer wrong"}), http.StatusUnauthorized, "wrong token")
+	res := env.request(t, http.MethodGet, "/metrics", nil,
+		map[string]string{"Authorization": "Bearer prom-secret"})
+	wantStatus(t, res, http.StatusOK, "metrics with token")
 }

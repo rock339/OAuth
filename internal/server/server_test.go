@@ -52,7 +52,7 @@ func newTestEnv(t *testing.T, mutate func(*config.Config)) *testEnv {
 	return newTestEnvWith(t, mutate)
 }
 
-func newTestEnvWith(t *testing.T, mutate func(*config.Config), opts ...Option) *testEnv {
+func newTestEnvWith(t testing.TB, mutate func(*config.Config), opts ...Option) *testEnv {
 	t.Helper()
 
 	cfg := config.Defaults()
@@ -89,7 +89,7 @@ func newTestEnvWith(t *testing.T, mutate func(*config.Config), opts ...Option) *
 	return &testEnv{srv: srv, st: st, clock: clock, ts: ts, client: newClient(t, ts), mail: capture}
 }
 
-func newClient(t *testing.T, ts *httptest.Server) *http.Client {
+func newClient(t testing.TB, ts *httptest.Server) *http.Client {
 	t.Helper()
 	jar, err := cookiejar.New(nil)
 	if err != nil {
@@ -111,12 +111,12 @@ type result struct {
 	header http.Header
 }
 
-func (e *testEnv) request(t *testing.T, method, path string, form url.Values, headers map[string]string) result {
+func (e *testEnv) request(t testing.TB, method, path string, form url.Values, headers map[string]string) result {
 	t.Helper()
 	return e.requestWithClient(t, e.client, method, path, form, headers)
 }
 
-func (e *testEnv) requestWithClient(t *testing.T, client *http.Client, method, path string, form url.Values, headers map[string]string) result {
+func (e *testEnv) requestWithClient(t testing.TB, client *http.Client, method, path string, form url.Values, headers map[string]string) result {
 	t.Helper()
 	var body io.Reader
 	if form != nil {
@@ -669,6 +669,51 @@ func TestLogout(t *testing.T) {
 	}
 	if n, err := env.st.CountAudit(context.Background(), store.EventLogout); err != nil || n != 1 {
 		t.Fatalf("logout audit n=%d err=%v", n, err)
+	}
+}
+
+func TestSafeReturnTo(t *testing.T) {
+	t.Parallel()
+
+	valid := []string{"/account", "/authorize?client_id=demo&state=abc", "/a/b?x=1#frag"}
+	for _, value := range valid {
+		if got := safeReturnTo(value); got != value {
+			t.Errorf("safeReturnTo(%q) = %q, want unchanged", value, got)
+		}
+	}
+	invalid := []string{
+		"", "https://evil.example", "evil.example/path",
+		"//evil.example", `/\evil.example`, `/\evil.example/path`,
+		"/path\r\nLocation: https://evil.example", "/path\x00",
+	}
+	for _, value := range invalid {
+		if got := safeReturnTo(value); got != "" {
+			t.Errorf("safeReturnTo(%q) = %q, want empty", value, got)
+		}
+	}
+}
+
+func TestLoginRejectsBackslashReturnTo(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, nil)
+	password := "correct-horse-battery-71"
+	env.createUser(t, "return-to@example.com", password, store.UserStatusActive)
+
+	loginPage := env.get(t, "/login?return_to=%2F%5Cevil.example")
+	if loginPage.status != http.StatusOK {
+		t.Fatalf("GET /login = %d", loginPage.status)
+	}
+	res := env.post(t, "/login", url.Values{
+		"csrf_token": {csrfToken(t, loginPage.body)},
+		"email":      {"return-to@example.com"},
+		"password":   {password},
+		"return_to":  {`/\evil.example`},
+	})
+	if res.status != http.StatusSeeOther {
+		t.Fatalf("POST /login = %d, body %.200s", res.status, res.body)
+	}
+	if loc := res.header.Get("Location"); loc != "/account" {
+		t.Fatalf("Location = %q, want safe fallback /account", loc)
 	}
 }
 

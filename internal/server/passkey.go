@@ -392,7 +392,11 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 		user = &loaded
 	} else {
 		var resolved webauthn.User
-		resolved, credential, err = s.wa.FinishPasskeyLogin(s.resolvePasskeyUser, sessionData, r)
+		reqCtx := r.Context()
+		resolved, credential, err = s.wa.FinishPasskeyLogin(
+			func(rawID, userHandle []byte) (webauthn.User, error) {
+				return s.resolvePasskeyUser(reqCtx, rawID, userHandle)
+			}, sessionData, r)
 		if err == nil {
 			if wa, ok := resolved.(waUser); ok {
 				loaded := wa.user
@@ -446,19 +450,19 @@ func (s *Server) handlePasskeyLoginFinish(w http.ResponseWriter, r *http.Request
 }
 
 // resolvePasskeyUser maps a discoverable credential back to its owner.
-func (s *Server) resolvePasskeyUser(rawID, userHandle []byte) (webauthn.User, error) {
-	cred, err := s.st.WebAuthnCredentialByID(context.Background(), rawID)
+func (s *Server) resolvePasskeyUser(ctx context.Context, rawID, userHandle []byte) (webauthn.User, error) {
+	cred, err := s.st.WebAuthnCredentialByID(ctx, rawID)
 	if err != nil {
 		return nil, errors.New("unknown credential")
 	}
-	user, err := s.st.UserByID(context.Background(), cred.UserID)
+	user, err := s.st.UserByID(ctx, cred.UserID)
 	if err != nil {
 		return nil, errors.New("unknown user")
 	}
 	if len(userHandle) > 0 && !bytes.Equal(userHandle, []byte(user.ID)) {
 		return nil, errors.New("user handle mismatch")
 	}
-	creds, err := s.st.ListWebAuthnCredentials(context.Background(), user.ID)
+	creds, err := s.st.ListWebAuthnCredentials(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}

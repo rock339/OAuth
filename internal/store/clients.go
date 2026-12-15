@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -36,18 +37,18 @@ func (c Client) Enabled() bool { return c.DisabledAt == 0 }
 
 // AllowsRedirect reports whether uri is registered verbatim. OIDC requires
 // exact matching; prefix or wildcard matching is an open-redirect vector.
-func (c Client) AllowsRedirect(uri string) bool { return containsString(c.RedirectURIs, uri) }
+func (c Client) AllowsRedirect(uri string) bool { return slices.Contains(c.RedirectURIs, uri) }
 
 // AllowsPostLogoutRedirect reports whether uri is a registered logout target.
 func (c Client) AllowsPostLogoutRedirect(uri string) bool {
-	return containsString(c.PostLogoutRedirectURIs, uri)
+	return slices.Contains(c.PostLogoutRedirectURIs, uri)
 }
 
 // AllowsScope reports whether every requested scope is registered for the
 // client. Empty requests are rejected by callers.
 func (c Client) AllowsScope(scope string) bool {
 	for _, s := range splitScope(scope) {
-		if !containsString(c.AllowedScopes, s) {
+		if !slices.Contains(c.AllowedScopes, s) {
 			return false
 		}
 	}
@@ -210,15 +211,6 @@ func marshalList(values []string) (string, error) {
 		return "", fmt.Errorf("store: marshal list: %w", err)
 	}
 	return string(raw), nil
-}
-
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }
 
 func splitScope(scope string) []string {

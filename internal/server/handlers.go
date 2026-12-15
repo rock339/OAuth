@@ -95,9 +95,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		// Verify against the dummy hash so unknown accounts cost the same as
 		// wrong passwords (no timing-based account enumeration).
-		if _, _, dummyErr := auth.Verify(password, s.dummyHash, s.argon); dummyErr != nil {
-			s.log.Error("dummy verify", "error", dummyErr)
-		}
+		s.verifyDummyPassword(password)
 		s.metrics.Inc("auth_login_total", "result", "invalid")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginFailure, Outcome: store.OutcomeFailure,
 			Email: email, Detail: "unknown account"})
@@ -111,6 +109,9 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 
 	now := s.now()
 	if user.Locked(now) {
+		// Keep the expensive password-verification step on this path too;
+		// otherwise response time reveals that the account exists and is locked.
+		s.verifyDummyPassword(password)
 		s.metrics.Inc("auth_login_total", "result", "locked")
 		s.audit(r, store.AuditEvent{Event: store.EventLoginBlocked, Outcome: store.OutcomeDenied,
 			UserID: user.ID, Email: user.Email, Detail: "account locked"})
@@ -118,6 +119,7 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Status != store.UserStatusActive {
+		s.verifyDummyPassword(password)
 		s.audit(r, store.AuditEvent{Event: store.EventLoginBlocked, Outcome: store.OutcomeDenied,
 			UserID: user.ID, Email: user.Email, Detail: "status " + user.Status})
 		s.renderLogin(w, r, http.StatusUnauthorized, msgLoginGeneric, email, returnTo)
@@ -151,7 +153,9 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if mfa, mfaErr := s.st.MFASecretByUser(r.Context(), user.ID); mfaErr == nil && mfa.Enabled() {
+	mfa, mfaErr := s.st.MFASecretByUser(r.Context(), user.ID)
+	switch {
+	case mfaErr == nil && mfa.Enabled():
 		if err := s.startMFAChallenge(w, r, user); err != nil {
 			s.log.Error("start mfa challenge", "error", err)
 			s.renderLogin(w, r, http.StatusInternalServerError, msgInternal, email, returnTo)
@@ -166,8 +170,21 @@ func (s *Server) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Redirect(w, r, target, http.StatusSeeOther)
 		return
+	case mfaErr != nil && !errors.Is(mfaErr, store.ErrNotFound):
+		// A storage failure must not silently bypass an enabled second factor.
+		s.log.Error("read mfa secret during login", "user_id", user.ID, "error", mfaErr)
+		s.renderLogin(w, r, http.StatusInternalServerError, msgInternal, email, returnTo)
+		return
 	}
 	s.completeLogin(w, r, user, returnTo)
+}
+
+// verifyDummyPassword spends roughly the same Argon2 cost as a real password
+// check for accounts that cannot follow the normal verification path.
+func (s *Server) verifyDummyPassword(password string) {
+	if _, _, err := auth.Verify(password, s.dummyHash, s.argon); err != nil {
+		s.log.Error("dummy verify", "error", err)
+	}
 }
 
 // completeLogin rotates the session and writes the success audit row. It is

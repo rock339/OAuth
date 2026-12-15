@@ -190,16 +190,12 @@ func (s *Server) loadSession(next http.Handler) http.Handler {
 }
 
 func (s *Server) lookupSession(r *http.Request, token string) (*sessionState, error) {
-	sess, err := s.st.SessionByTokenHash(r.Context(), auth.HashToken(token))
+	sess, user, err := s.st.SessionAndUserByTokenHash(r.Context(), auth.HashToken(token))
 	if err != nil {
 		return nil, err
 	}
 	if sess.Expired(s.now()) {
 		return nil, errors.New("session expired")
-	}
-	user, err := s.st.UserByID(r.Context(), sess.UserID)
-	if err != nil {
-		return nil, err
 	}
 	if user.Status != store.UserStatusActive {
 		return nil, errors.New("account disabled")

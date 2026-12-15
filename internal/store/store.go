@@ -284,6 +284,10 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
+// DB exposes the underlying handle for focused tests and maintenance commands.
+// Callers should prefer the typed Store methods for normal data access.
+func (s *Store) DB() *sql.DB { return s.db }
+
 // Close releases the database handle.
 func (s *Store) Close() error {
 	if s == nil || s.db == nil {
@@ -369,6 +373,14 @@ func (s *Store) hasColumn(ctx context.Context, table, column string) (bool, erro
 }
 
 func unix(t time.Time) int64 { return t.UTC().Unix() }
+
+// placeholders returns n comma-separated SQL bind markers.
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.Repeat("?,", n-1) + "?"
+}
 
 func isUniqueViolation(err error) bool {
 	if err == nil {

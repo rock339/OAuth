@@ -100,12 +100,14 @@ func (l *Limiter) Len() int {
 	return len(l.buckets)
 }
 
-// pruneLocked drops buckets that are full again and untouched for a window, so
-// an attacker rotating source addresses cannot grow the map without bound.
+// pruneLocked drops buckets that have been untouched long enough to refill
+// completely. Tokens are only replenished on Allow, so requiring b.tokens to
+// already equal capacity would leak partially consumed buckets forever and
+// let an attacker rotating source addresses grow the map without bound.
 func (l *Limiter) pruneLocked(now time.Time) {
 	idle := l.capacity / l.rate * 2
 	for k, b := range l.buckets {
-		if b.tokens >= l.capacity && now.Sub(b.seen).Seconds() >= idle {
+		if now.Sub(b.seen).Seconds() >= idle {
 			delete(l.buckets, k)
 		}
 	}

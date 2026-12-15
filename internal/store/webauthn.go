@@ -143,6 +143,37 @@ func (s *Store) CountWebAuthnCredentials(ctx context.Context, userID string) (in
 	return n, nil
 }
 
+// CountWebAuthnCredentialsByUser returns passkey counts keyed by user id.
+func (s *Store) CountWebAuthnCredentialsByUser(ctx context.Context, userIDs []string) (map[string]int, error) {
+	counts := make(map[string]int, len(userIDs))
+	if len(userIDs) == 0 {
+		return counts, nil
+	}
+	args := make([]any, 0, len(userIDs))
+	for _, id := range userIDs {
+		args = append(args, id)
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT user_id, COUNT(*) FROM webauthn_credentials
+		 WHERE user_id IN (`+placeholders(len(userIDs))+`) GROUP BY user_id`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: count webauthn credentials by user: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var userID string
+		var n int
+		if err := rows.Scan(&userID, &n); err != nil {
+			return nil, fmt.Errorf("store: scan webauthn count: %w", err)
+		}
+		counts[userID] = n
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: iterate webauthn counts: %w", err)
+	}
+	return counts, nil
+}
+
 func scanWebAuthn(rows *sql.Rows) (WebAuthnCredential, error) {
 	var (
 		c          WebAuthnCredential

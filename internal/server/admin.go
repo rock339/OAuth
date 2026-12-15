@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"authsvc/internal/auth"
@@ -130,23 +131,23 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusInternalServerError, msgInternal)
 		return
 	}
-	rows := make([]adminUserRow, 0, len(users))
 	now := s.now()
+	userIDs := make([]string, len(users))
+	for i, user := range users {
+		userIDs[i] = user.ID
+	}
+	sessionCounts, err := s.st.CountActiveSessionsByUser(r.Context(), userIDs, now)
+	if err != nil {
+		s.log.Warn("count user sessions", "error", err)
+		sessionCounts = map[string]int{}
+	}
+	passkeyCounts, err := s.st.CountWebAuthnCredentialsByUser(r.Context(), userIDs)
+	if err != nil {
+		s.log.Warn("count user passkeys", "error", err)
+		passkeyCounts = map[string]int{}
+	}
+	rows := make([]adminUserRow, 0, len(users))
 	for _, user := range users {
-		sessions, err := s.st.ListSessionsForUser(r.Context(), user.ID)
-		if err != nil {
-			s.log.Warn("list user sessions", "error", err)
-		}
-		active := 0
-		for _, sess := range sessions {
-			if !sess.Expired(now) {
-				active++
-			}
-		}
-		passkeys, err := s.st.CountWebAuthnCredentials(r.Context(), user.ID)
-		if err != nil {
-			s.log.Warn("count user passkeys", "error", err)
-		}
 		rows = append(rows, adminUserRow{
 			ID:       user.ID,
 			Email:    user.Email,
@@ -154,8 +155,8 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			Status:   user.Status,
 			Created:  formatUnixLocal(user.CreatedAt),
 			Verified: user.EmailVerified(),
-			Sessions: active,
-			Passkeys: passkeys,
+			Sessions: sessionCounts[user.ID],
+			Passkeys: passkeyCounts[user.ID],
 		})
 	}
 	d := s.baseData(r, "用户管理")
@@ -209,7 +210,7 @@ func (s *Server) renderAdminUser(w http.ResponseWriter, r *http.Request, user st
 	passkeys := make([]passkeyRow, 0, len(creds))
 	for _, c := range creds {
 		passkeys = append(passkeys, passkeyRow{
-			ID:       encodeBase64(c.ID),
+			ID:       base64RawURL(c.ID),
 			Name:     c.Name,
 			Created:  formatUnixLocal(c.CreatedAt),
 			LastUsed: formatUnixLocal(c.LastUsedAt),
@@ -622,7 +623,7 @@ func parseScopes(raw string) []string {
 			out = append(out, s)
 		}
 	}
-	if !contains(out, scopeOpenID) {
+	if !slices.Contains(out, scopeOpenID) {
 		out = append([]string{scopeOpenID}, out...)
 	}
 	return out
@@ -645,17 +646,4 @@ func validateRedirectURIs(uris []string) error {
 		}
 	}
 	return nil
-}
-
-func encodeBase64(raw []byte) string {
-	return base64RawURL(raw)
-}
-
-func contains(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
 }

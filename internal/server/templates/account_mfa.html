@@ -16,6 +16,14 @@
   <div><dt>状态</dt><dd>已启用</dd></div>
   <div><dt>剩余恢复码</dt><dd>{{.Data.Remaining}}</dd></div>
 </dl>
+<h2 class="ds-heading">更换认证器</h2>
+<form method="post" action="/account/mfa/begin" class="ds-field">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <label class="ds-label" for="mfa-rebind-password">输入密码确认</label>
+  <input class="ds-input" id="mfa-rebind-password" name="password" type="password"
+         autocomplete="current-password" required>
+  <button class="ds-button ds-inline-top" type="submit">更换认证器</button>
+</form>
 <h2 class="ds-heading">关闭两步验证</h2>
 <form method="post" action="/account/mfa/disable" class="ds-field">
   <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">

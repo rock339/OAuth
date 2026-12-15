@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"authsvc/internal/config"
 	"authsvc/internal/oidc"
 	"authsvc/internal/store"
 )
@@ -26,6 +28,23 @@ type oidcSetup struct {
 	email    string
 	password string
 	verifier string
+}
+
+// TestTokenAndIntrospectSharePerIPRateLimit proves /token and /introspect are
+// throttled together on a dedicated per-IP bucket (A1).
+func TestTokenAndIntrospectSharePerIPRateLimit(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t, func(c *config.Config) { c.TokenIPCapacity = 2 })
+
+	// Within the quota: not throttled, regardless of the (invalid) request.
+	for i := 0; i < 2; i++ {
+		res := env.request(t, http.MethodPost, "/token", url.Values{"grant_type": {"bogus"}}, nil)
+		if res.status == http.StatusTooManyRequests {
+			t.Fatalf("token throttled too early (%d)", i)
+		}
+	}
+	res := env.request(t, http.MethodPost, "/introspect", url.Values{"token": {"x"}}, nil)
+	wantStatus(t, res, http.StatusTooManyRequests, "token endpoints share one bucket")
 }
 
 func newOIDCSetup(t *testing.T, mutate func(*testEnv)) *oidcSetup {
@@ -295,6 +314,7 @@ func TestOIDCRefreshReuseRevokesFamily(t *testing.T) {
 
 	rotated := mustJSON[tokenResponse](t, o.refresh(t, tr.RefreshToken).body)
 	// Replaying the old token is reuse: the whole family is revoked.
+	o.env.clock.Advance(10 * time.Second)
 	reuse := o.refresh(t, tr.RefreshToken)
 	wantStatus(t, reuse, http.StatusBadRequest, "refresh reuse")
 	if n, err := o.env.st.CountAudit(context.Background(), store.EventRefreshReuse); err != nil || n != 1 {
@@ -303,6 +323,24 @@ func TestOIDCRefreshReuseRevokesFamily(t *testing.T) {
 	// The successor token is dead too.
 	after := o.refresh(t, rotated.RefreshToken)
 	wantStatus(t, after, http.StatusBadRequest, "refresh after family revocation")
+}
+
+func TestOIDCRefreshConcurrentRaceWithinGrace(t *testing.T) {
+	t.Parallel()
+	o := newOIDCSetup(t, nil)
+	code := o.authorize(t, "s5b", "n5b")
+	tr := mustJSON[tokenResponse](t, o.exchange(t, code, o.verifier).body)
+
+	rotated := mustJSON[tokenResponse](t, o.refresh(t, tr.RefreshToken).body)
+	// A concurrent retry with the old token inside the grace window is rejected
+	// but must not revoke the freshly rotated family.
+	race := o.refresh(t, tr.RefreshToken)
+	wantStatus(t, race, http.StatusBadRequest, "concurrent refresh")
+	if n, err := o.env.st.CountAudit(context.Background(), store.EventRefreshReuse); err != nil || n != 0 {
+		t.Fatalf("reuse audit n=%d err=%v", n, err)
+	}
+	next := o.refresh(t, rotated.RefreshToken)
+	wantStatus(t, next, http.StatusOK, "successor still valid after grace race")
 }
 
 func TestOIDCClientAuthentication(t *testing.T) {

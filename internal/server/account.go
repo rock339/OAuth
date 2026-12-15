@@ -43,35 +43,21 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	now := s.now()
 
-	sessions, err := s.st.ListSessionsForUser(ctx, state.User.ID)
+	counts, err := s.st.AccountCounts(ctx, state.User.ID, s.now())
 	if err != nil {
-		s.log.Error("list sessions", "error", err)
+		s.log.Error("load account counts", "error", err)
 		s.renderError(w, r, http.StatusInternalServerError, msgInternal)
 		return
 	}
-	active := 0
-	for _, sess := range sessions {
-		if !sess.Expired(now) {
-			active++
-		}
-	}
-	passkeys, err := s.st.CountWebAuthnCredentials(ctx, state.User.ID)
-	if err != nil {
-		s.log.Error("count passkeys", "error", err)
-	}
-	tokens, err := s.st.CountActiveRefreshTokens(ctx, state.User.ID, now)
-	if err != nil {
-		s.log.Error("count refresh tokens", "error", err)
-	}
-	apiTokens, err := s.st.CountActiveAPITokens(ctx, state.User.ID, now)
-	if err != nil {
-		s.log.Error("count api tokens", "error", err)
-	}
 
 	d := s.baseData(r, "账号")
-	d.Data = accountView{Sessions: active, Passkeys: passkeys, RefreshTokens: tokens, APITokens: apiTokens}
+	d.Data = accountView{
+		Sessions:      counts.Sessions,
+		Passkeys:      counts.Passkeys,
+		RefreshTokens: counts.RefreshTokens,
+		APITokens:     counts.APITokens,
+	}
 	s.render(w, r, http.StatusOK, "account", d)
 }
 
@@ -133,15 +119,7 @@ func (s *Server) handlePasswordSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Changing the password invalidates every other session and token, then
 	// issues a fresh session so this browser stays signed in.
-	if _, err := s.st.RevokeAllForUser(r.Context(), state.User.ID, now); err != nil {
-		s.log.Error("revoke sessions after password change", "error", err)
-	}
-	if _, err := s.st.RevokeRefreshTokensForUser(r.Context(), state.User.ID, now); err != nil {
-		s.log.Error("revoke refresh tokens after password change", "error", err)
-	}
-	if _, err := s.st.RevokeAccessTokensForUser(r.Context(), state.User.ID, now); err != nil {
-		s.log.Error("revoke access tokens after password change", "error", err)
-	}
+	s.revokeEverything(r.Context(), state.User.ID, now)
 	refreshed, err := s.st.UserByID(r.Context(), state.User.ID)
 	if err != nil {
 		refreshed = state.User
@@ -310,6 +288,9 @@ func (s *Server) revokeEverything(ctx context.Context, userID string, now time.T
 	if _, err := s.st.RevokeAccessTokensForUser(ctx, userID, now); err != nil {
 		s.log.Error("revoke access tokens", "error", err)
 	}
+	if _, err := s.st.RevokeAPITokensForUser(ctx, userID, now); err != nil {
+		s.log.Error("revoke api tokens", "error", err)
+	}
 }
 
 // ----- email verification -----
@@ -374,6 +355,11 @@ func (s *Server) handleVerifyEmailResend(w http.ResponseWriter, r *http.Request)
 		s.renderMessage(w, r, http.StatusOK, "邮箱已验证", "该邮箱已经验证，无需重复操作。", "")
 		return
 	}
+	if allowed, wait := s.loginEmail.Allow("verify:" + state.User.ID); !allowed {
+		s.metrics.Inc("rate_limit_total", "scope", "verify_email")
+		s.tooManyRequests(w, r, wait, msgLoginThrottled)
+		return
+	}
 	s.sendVerificationEmail(r, state.User)
 	s.renderMessage(w, r, http.StatusOK, "验证邮件已发送", "请查收验证邮件；若未收到，请确认邮箱地址是否正确。", "")
 }
@@ -397,7 +383,11 @@ func (s *Server) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		s.renderError(w, r, http.StatusInternalServerError, msgInternal)
 		return
 	}
-	user, _ := s.st.UserByID(r.Context(), token.UserID)
+	user, err := s.st.UserByID(r.Context(), token.UserID)
+	if err != nil {
+		s.log.Warn("load user after email verified", "error", err, "user_id", token.UserID)
+		user = store.User{ID: token.UserID}
+	}
 	s.audit(r, store.AuditEvent{Event: store.EventEmailVerified, Outcome: store.OutcomeSuccess,
 		UserID: token.UserID, Email: user.Email})
 	s.renderMessage(w, r, http.StatusOK, "邮箱已验证", "邮箱验证成功，可以继续使用团队账号。", "")
@@ -480,15 +470,13 @@ func (s *Server) handleResetSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	password := r.PostFormValue("password")
 	confirm := r.PostFormValue("password_confirm")
-	if msg := passwordMessage(auth.ValidatePassword(password, "")); msg != "" {
-		s.renderReset(w, r, http.StatusBadRequest, msg, tokenRaw)
-		return
-	}
 	if password != confirm {
 		s.renderReset(w, r, http.StatusBadRequest, msgMismatch, tokenRaw)
 		return
 	}
-	token, err := s.st.ConsumeEmailToken(r.Context(), auth.HashToken(tokenRaw), store.EmailPurposeReset, s.now())
+	now := s.now()
+	tokenHash := auth.HashToken(tokenRaw)
+	tokenUserID, err := s.st.ValidEmailTokenUser(r.Context(), tokenHash, store.EmailPurposeReset, now)
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyUsed) {
 			s.audit(r, store.AuditEvent{Event: store.EventPasswordReset, Outcome: store.OutcomeDenied,
@@ -497,9 +485,23 @@ func (s *Server) handleResetSubmit(w http.ResponseWriter, r *http.Request) {
 		s.renderReset(w, r, http.StatusBadRequest, "重置链接无效、已被使用或已过期。", "")
 		return
 	}
-	user, err := s.st.UserByID(r.Context(), token.UserID)
+	user, err := s.st.UserByID(r.Context(), tokenUserID)
 	if err != nil || user.Status != store.UserStatusActive {
-		s.renderReset(w, r, http.StatusBadRequest, "账号不可用，请联系管理员。", "")
+		s.renderReset(w, r, http.StatusBadRequest, "账号不可用，请联系管理员。", tokenRaw)
+		return
+	}
+	// Validate against the account email before burning the one-time token, so
+	// a rejected password does not force the user to request a new link.
+	if msg := passwordMessage(auth.ValidatePassword(password, user.Email)); msg != "" {
+		s.renderReset(w, r, http.StatusBadRequest, msg, tokenRaw)
+		return
+	}
+	if _, err := s.st.ConsumeEmailToken(r.Context(), tokenHash, store.EmailPurposeReset, now); err != nil {
+		if errors.Is(err, store.ErrAlreadyUsed) {
+			s.audit(r, store.AuditEvent{Event: store.EventPasswordReset, Outcome: store.OutcomeDenied,
+				Detail: "reused reset token"})
+		}
+		s.renderReset(w, r, http.StatusBadRequest, "重置链接无效、已被使用或已过期。", "")
 		return
 	}
 	hash, err := auth.Hash(password, s.argon)
@@ -508,7 +510,6 @@ func (s *Server) handleResetSubmit(w http.ResponseWriter, r *http.Request) {
 		s.renderReset(w, r, http.StatusInternalServerError, msgInternal, "")
 		return
 	}
-	now := s.now()
 	if err := s.st.UpdatePasswordHash(r.Context(), user.ID, hash, now); err != nil {
 		s.log.Error("update password after reset", "error", err)
 		s.renderReset(w, r, http.StatusInternalServerError, msgInternal, "")
